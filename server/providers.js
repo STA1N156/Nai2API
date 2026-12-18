@@ -50,7 +50,7 @@ export function normalizeNovelAiRequest(input, settings, options = {}) {
 }
 
 export function inputImageIds(input) {
-  const refs = Array.isArray(input.refs) ? input.refs.map((ref) => ref?.image) : listParam(input.ref);
+  const refs = input.ref === undefined && Array.isArray(input.refs) ? input.refs.map((ref) => ref?.image) : listParam(input.ref);
   return [input.image, ...refs].filter(Boolean).map(inputImageId);
 }
 

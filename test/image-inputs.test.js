@@ -200,6 +200,7 @@ test('upload route stores PNGs by hash and generation sends the uploaded image u
   const missing = await post('/api/web/jobs', { token: key, tag: 'x', image: 'f'.repeat(32), nocache: '1' });
   assert.equal(missing.status, 400);
   assert.deepEqual(await missing.json(), { error: '参考图不存在或已过期，请重新上传。' });
+  assert.equal((await post('/api/web/jobs', { token: key, tag: 'x', ref: 'f'.repeat(32), refs: [], nocache: '1' })).status, 400);
 
   const waitDone = async (job, token) => {
     for (let n = 0; !['done', 'failed'].includes(job.status) && n < 100; n++) {
