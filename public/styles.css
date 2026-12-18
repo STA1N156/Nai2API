@@ -935,6 +935,11 @@ textarea.locked {
 .parameter-help-dialog p { white-space: pre-line; font-size: 14px; line-height: 1.8; }
 .parameter-help-dialog a { display: inline-block; margin-top: 18px; color: var(--muted); font-size: 12px; }
 html:has(#parameterHelpDialog[open]) { overflow: hidden; }
+.input-thumb { width: 64px; height: 96px; flex-shrink: 0; border: 1px solid var(--line); border-radius: var(--radius-sm); object-fit: contain; }
+.input-image-row, .reference-item { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; }
+.reference-item { flex-wrap: wrap; align-items: flex-start; }
+.reference-fields { flex: 1 1 200px; display: grid; gap: 10px; min-width: 0; }
+.reference-fields > * { margin: 0; }
 
 .result-panel {
   position: sticky;
