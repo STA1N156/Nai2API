@@ -166,15 +166,7 @@ URL 和原任务 API 仍最高 28 步，OpenAI 固定 28 步；这些入口的�
 
 ### 图生图与角色参考
 
-先上传图片换图片 ID，出图时只传 ID：
-
-```bash
-curl https://your-domain.com/api/inputs \
-  -H "Content-Type: application/json" \
-  -d '{ "token": "STA1N-xxxxxx", "image": "<PNG 的 base64，可带 data:image/png;base64, 前缀>" }'
-```
-
-返回 `{ "id": "<32 位图片 ID>" }`，`token` 也可以填官方 `pst-` 密钥。只收 PNG，最大 8MB；同一张图得到同一个 ID。图片 30 天没被用到会自动删除，过期后出图会提示重新上传。不提供下载。
+先 `POST /api/inputs` 上传图片换图片 ID，出图时只传 ID。请求体是 `{ "token": "STA1N-xxxxxx", "image": "<PNG 的 base64，可带 data:image/png;base64, 前缀>" }`，返回 `{ "id": "<32 位图片 ID>" }`，`token` 也可以填官方 `pst-` 密钥。只收 PNG，最大 8MB；同一张图得到同一个 ID。图片 30 天没被用到会自动删除，过期后出图会提示重新上传。不提供下载。
 
 `POST /api/web/jobs`、`POST /api/jobs` 和 `GET /generate` 都支持下面的参数，OpenAI 兼容接口放在 `nai` 对象里传（列表参数可传数组，也可用逗号分隔，按位置对应 `ref`）：
 

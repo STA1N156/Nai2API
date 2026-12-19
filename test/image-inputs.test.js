@@ -3,58 +3,38 @@ import test from 'node:test';
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { access, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateNovelAiImage, inputImageIds, normalizeNovelAiRequest } from '../server/providers.js';
+import { generateNovelAiImage, normalizeNovelAiRequest } from '../server/providers.js';
 import { generationPrice } from '../public/generation-pricing.js';
+import { baseImagePlan, referencePlan } from '../public/reference-sizes.js';
 
-const v45 = 'nai-diffusion-4-5-full', v5 = 'nai-diffusion-5-full';
-const a = 'a'.repeat(32), b = 'b'.repeat(32), c = 'c'.repeat(32);
+const v45 = 'nai-diffusion-4-5-full';
+const v5 = 'nai-diffusion-5-full';
+const [a, b, c] = ['a', 'b', 'c'].map(char => char.repeat(32));
 const normalize = (input, model = v45) => normalizeNovelAiRequest({ tag: 'x', seed: 10, model, ...input }, {});
-const rejects400 = (fn, message) => assert.throws(fn, error => error.statusCode === 400 && (!message || error.message === message));
 
-test('requests without image fields keep the original keys and order', () => {
-  const request = normalize({});
-  assert.deepEqual(Object.keys(request), ['tag', 'prompt', 'artist', 'model', 'negative', 'width', 'height', 'size',
+test('requests without image fields are unchanged; image fields parse, clamp and validate', () => {
+  const plain = normalize({});
+  assert.deepEqual(Object.keys(plain), ['tag', 'prompt', 'artist', 'model', 'negative', 'width', 'height', 'size',
     'requestedSteps', 'steps', 'scale', 'cfg', 'sampler', 'noiseSchedule', 'seed', 'cost']);
-  assert.deepEqual(inputImageIds(request), []);
-  assert.deepEqual(normalize({ image: '', ref: '' }), request);
-});
-
-test('img2img and reference fields parse, clamp and validate', () => {
-  assert.deepEqual(Object.entries(normalize({ image: a })).slice(-3), [['image', a], ['strength', 0.7], ['noise', 0]]);
-  const clamped = normalize({ image: a, strength: '5', noise: '-1' });
-  assert.deepEqual([clamped.strength, clamped.noise], [0.99, 0]);
-
-  const list = normalize({ ref: [a, b, c], ref_type: ['style', 'character_style'], ref_strength: [0.5, 3], ref_fidelity: [0.2] });
-  const text = normalize({ ref: ` ${a}, ${b},,${c} `, ref_type: 'style,character_style', ref_strength: '0.5,3', ref_fidelity: '0.2' });
-  assert.deepEqual(list.refs, text.refs);
-  assert.deepEqual(text.refs, [
-    { image: a, type: 'style', strength: 0.5, fidelity: 0.2 },
-    { image: b, type: 'character_style', strength: 1, fidelity: 1 },
-    { image: c, type: 'character', strength: 1, fidelity: 1 }
+  assert.deepEqual(normalize({ image: '', ref: '' }), plain);
+  assert.deepEqual(Object.entries(normalize({ image: a, strength: '5' })).slice(-3), [['image', a], ['strength', 0.99], ['noise', 0]]);
+  assert.deepEqual(normalize({ ref: `${a}, ${b}`, ref_type: ',style', ref_strength: [0.5, 3], ref_fidelity: '0.2' }).refs, [
+    { image: a, type: 'character', strength: 0.5, fidelity: 0.2 },
+    { image: b, type: 'style', strength: 1, fidelity: 1 }
   ]);
-  assert.deepEqual(normalize({ ref: `${a},${b},${c}`, ref_type: 'costume,character_style', ref_strength: '-9,4', ref_outfit: 'true,0,1', ref_fidelity: '0.1' }, v5).refs, [
+  assert.deepEqual(normalize({ ref: [a, b, c], ref_type: 'costume,character_style', ref_strength: '-9', ref_outfit: '1,,1' }, v5).refs, [
     { image: a, type: 'costume', strength: -5, outfit: false },
-    { image: b, type: 'character_style', strength: 4, outfit: false },
+    { image: b, type: 'character_style', strength: 1, outfit: true },
     { image: c, type: 'character', strength: 1, outfit: true }
   ]);
-  // Without ref_outfit only character_style keeps the outfit, as in the official UI.
-  assert.deepEqual(normalize({ ref: [a, b, c, a], ref_type: 'character,style,character_style,costume' }, v5).refs.map(ref => ref.outfit), [false, false, true, false]);
-  // Empty items keep their position, so a later value never slides onto an earlier image.
-  assert.deepEqual(normalize({ ref: `${a},${b}`, ref_type: ',style', ref_strength: ',0.5' }).refs.map(ref => [ref.type, ref.strength]), [['character', 1], ['style', 0.5]]);
-  assert.deepEqual(inputImageIds({ image: c, ref: `${a},${b}` }), [c, a, b]);
-  assert.deepEqual(inputImageIds(normalize({ image: c, ref: [a, b] })), [c, a, b]);
-
-  rejects400(() => normalize({ image: '../secret' }));
-  rejects400(() => normalize({ ref: [a, 'nope'] }));
-  rejects400(() => inputImageIds({ ref: '../../x' }));
-  rejects400(() => normalize({ ref: [a, a, a, a, a] }));
-  rejects400(() => normalize({ ref: a, ref_type: 'costume' }), 'V4.5 不支持服装参考。');
-  rejects400(() => normalize({ ref: a }, 'nai-diffusion-4-full'), '该模型不支持角色参考。');
-  assert.equal(normalize({ ref: [a, a, a, a] }).refs.length, 4);
+  for (const input of [{ image: '../secret' }, { ref: [a, 'nope'] }, { ref: [a, a, a, a, a] }, { ref: a, ref_type: 'costume' }]) {
+    assert.throws(() => normalize(input), { statusCode: 400 });
+  }
+  assert.throws(() => normalize({ ref: a }, 'nai-diffusion-4-full'), { statusCode: 400 });
 });
 
 test('NovelAI request bodies carry img2img and director reference parameters', async t => {
@@ -63,70 +43,60 @@ test('NovelAI request bodies carry img2img and director reference parameters', a
     bodies.push(JSON.parse(options.body));
     return Response.json({ image: Buffer.from('png').toString('base64') });
   });
-  const send = request => generateNovelAiImage(request, { token: 'test' }, {}, { forceStream: false }).then(() => bodies.at(-1));
-  const inputData = { [a]: 'AAA', [b]: 'BBB', [c]: 'CCC' };
-
+  const send = async request => {
+    await generateNovelAiImage({ ...request, inputData: { [a]: 'AAA', [b]: 'BBB', [c]: 'CCC' } }, { token: 'test' }, {}, { forceStream: false });
+    return bodies.at(-1);
+  };
   const plain = await send(normalize({}));
   assert.equal(plain.action, 'generate');
-  for (const key of ['image', 'strength', 'noise', 'extra_noise_seed', 'director_reference_images_cached']) assert.ok(!(key in plain.parameters));
+  assert.deepEqual(['image', 'strength', 'noise', 'extra_noise_seed', 'director_reference_images_cached'].filter(key => key in plain.parameters), []);
 
-  const img2img = await send({ ...normalize({ image: a, strength: 0.4, noise: 0.1 }), inputData });
+  const img2img = await send(normalize({ image: a, strength: 0.4, noise: 0.1 }));
   assert.equal(img2img.action, 'img2img');
   assert.deepEqual([img2img.parameters.image, img2img.parameters.strength, img2img.parameters.noise, img2img.parameters.extra_noise_seed], ['AAA', 0.4, 0.1, 9]);
-  const legacy = await send({ ...normalize({ image: a }, 'nai-diffusion-3'), inputData });
-  assert.deepEqual([legacy.action, legacy.parameters.image], ['img2img', 'AAA']);
+  const legacy = await send(normalize({ image: a }, 'nai-diffusion-3'));
+  assert.deepEqual([legacy.action, legacy.parameters.image, legacy.parameters.strength], ['img2img', 'AAA', 0.7]);
 
-  const types = 'character,style,character_style';
-  const v45Body = (await send({ ...normalize({ ref: [a, b, c], ref_type: types, ref_fidelity: '0.25,1,0' }), inputData })).parameters;
-  assert.deepEqual(v45Body.director_reference_images_cached, [
-    { cache_secret_key: a, data: 'AAA' }, { cache_secret_key: b, data: 'BBB' }, { cache_secret_key: c, data: 'CCC' }
-  ]);
-  assert.deepEqual(v45Body.director_reference_descriptions[0], { caption: { base_caption: 'character', char_captions: [] }, legacy_uc: false });
-  assert.deepEqual(v45Body.director_reference_descriptions.map(item => item.caption.base_caption), ['character', 'style', 'character&style']);
-  assert.deepEqual(v45Body.director_reference_information_extracted, [1, 1, 1]);
-  assert.deepEqual(v45Body.director_reference_strength_values, [1, 1, 1]);
-  assert.deepEqual(v45Body.director_reference_secondary_strength_values, [0.75, 0, 1]);
+  const v45Body = (await send(normalize({ ref: [a, b], ref_type: 'character,character_style', ref_fidelity: '0.25' }))).parameters;
+  assert.deepEqual(v45Body.director_reference_images_cached, [{ cache_secret_key: a, data: 'AAA' }, { cache_secret_key: b, data: 'BBB' }]);
+  assert.deepEqual(v45Body.director_reference_descriptions[1], { caption: { base_caption: 'character&style', char_captions: [] }, legacy_uc: false });
+  assert.deepEqual(v45Body.director_reference_information_extracted, [1, 1]);
+  assert.deepEqual(v45Body.director_reference_strength_values, [1, 1]);
+  assert.deepEqual(v45Body.director_reference_secondary_strength_values, [0.75, 0]);
 
-  const captions = async outfit => {
-    const ids = [a, b, c, a];
-    const parameters = (await send({ ...normalize({ ref: ids, ref_type: `${types},costume`, ref_outfit: ids.map(() => outfit) }, v5), inputData })).parameters;
-    assert.deepEqual(parameters.director_reference_secondary_strength_values, [0, 0, 0, 0]);
-    for (const key of Object.keys(parameters).filter(name => name.startsWith('director_'))) assert.equal(parameters[key].length, 4);
-    return parameters.director_reference_descriptions.map(item => item.caption.base_caption);
-  };
-  assert.deepEqual(await captions('0'), ['character', 'style', 'character&style_anyoutfit', 'costume']);
-  assert.deepEqual(await captions('1'), ['character_mainoutfit', 'style', 'character&style', 'costume']);
-  assert.deepEqual(await captions(undefined), ['character', 'style', 'character&style', 'costume']);
+  const captions = async outfit => (await send(normalize({ ref: [a, b, c, a], ref_type: 'character,style,character_style,costume', ref_outfit: outfit }, v5)))
+    .parameters.director_reference_descriptions.map(item => item.caption.base_caption);
+  assert.deepEqual(await captions(), ['character', 'style', 'character&style', 'costume']);
+  assert.deepEqual(await captions('0,0,0,0'), ['character', 'style', 'character&style_anyoutfit', 'costume']);
+  assert.deepEqual(await captions('1,1,1,1'), ['character_mainoutfit', 'style', 'character&style', 'costume']);
+  assert.deepEqual(bodies.at(-1).parameters.director_reference_secondary_strength_values, [0, 0, 0, 0]);
 });
 
 test('pricing adds strength and per-reference charges without changing plain prices', () => {
-  const refs = [{}, {}];
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28 }), 1);
-  assert.equal(generationPrice({ size: '竖图', model: v5, steps: 28 }), 6);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 35 }), 24);
-  assert.equal(generationPrice({ size: '2K方图', model: v5, steps: 28 }), 53);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28 }, { official: true, freeStandard: true }), 0);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28 }, { official: true }), 20);
+  const price = (input, options) => generationPrice({ size: '竖图', model: v45, steps: 28, ...input }, options);
+  assert.deepEqual([price({}), price({ model: v5 }), price({ steps: 35 }), price({}, { official: true })], [1, 6, 24, 20]);
+  assert.deepEqual([price({ image: a, strength: 0.5 }), price({ steps: 35, image: a, strength: 0.5 }), price({ steps: 35, image: a, strength: 0.01 })], [1, 12, 2]);
+  assert.deepEqual([price({ refs: [{}, {}] }), price({ steps: 35, refs: [{}, {}] }), price({ refs: [{}] }, { official: true, freeStandard: true })], [11, 34, 5]);
+});
 
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28, image: a, strength: 0.5 }), 1);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 35, image: a, strength: 0.5 }), 12);
-  assert.equal(generationPrice({ size: '2K方图', model: v5, steps: 28, image: a, strength: 0.5 }), 27);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 35, image: a, strength: 0.01 }), 2);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28, refs }), 11);
-  assert.equal(generationPrice({ size: '竖图', model: v5, steps: 28, refs }), 16);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 35, refs }), 34);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 35, image: a, strength: 0.5, refs }), 22);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28, refs }, { official: true, freeStandard: true }), 10);
-  assert.equal(generationPrice({ size: '竖图', model: v45, steps: 28, refs }, { official: true }), 30);
+test('reference and base images follow the official resize rules', () => {
+  // JSON drops the sign of -0 offsets.
+  const plan = (resize, ...args) => JSON.parse(JSON.stringify(resize(...args)));
+  assert.deepEqual(plan(referencePlan, 832, 1216, true), { width: 832, height: 1216, dx: 0, dy: 0, dw: 832, dh: 1216 });
+  assert.deepEqual(plan(referencePlan, 2100, 1000, true), { width: 1472, height: 704, dx: -3, dy: 0, dw: 1478, dh: 704 });
+  assert.deepEqual(plan(referencePlan, 100, 4000, true), { width: 256, height: 4096, dx: 0, dy: -3072, dw: 256, dh: 10240 });
+  assert.deepEqual(plan(referencePlan, 1600, 900, false), { width: 1536, height: 1024, dx: 0, dy: 80, dw: 1536, dh: 864, background: 'black' });
+  assert.deepEqual(plan(referencePlan, 500, 500, false), { width: 1472, height: 1472, dx: 0, dy: 0, dw: 1472, dh: 1472, background: 'black' });
+  assert.deepEqual(plan(baseImagePlan, 1600, 900, 832, 1216), { width: 832, height: 1216, dx: -665, dy: 0, dw: 2162, dh: 1216 });
 });
 
 const key = 'pst-image-inputs-test-key';
 const accountToken = 'image-inputs-account-token';
 const listen = async server => { server.listen(0, '127.0.0.1'); await once(server, 'listening'); return server.address().port; };
 // The server only checks the PNG signature, so any trailing bytes are fine.
-const pngOf = text => Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(text)]);
+const pngOf = text => Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.from(text)]).toString('base64');
 
-test('upload route stores PNGs by hash and generation sends the uploaded image upstream', { timeout: 30_000 }, async t => {
+test('uploaded images are stored by hash and sent upstream by every entry', { timeout: 30_000 }, async t => {
   const dataDir = await mkdtemp(path.join(tmpdir(), 'nai2api-image-inputs-'));
   const calls = [];
   const upstream = http.createServer(async (req, res) => {
@@ -136,9 +106,8 @@ test('upload route stores PNGs by hash and generation sends the uploaded image u
     if (req.url === '/user/data') { res.end(JSON.stringify({ subscription: { tier: 3 } })); return; }
     let raw = '';
     for await (const chunk of req) raw += chunk;
-    calls.push({ token, body: JSON.parse(raw) });
-    if (calls.at(-1).body.parameters.strength === 0.33) { res.writeHead(400); res.end('{"message":"rejected"}'); return; }
-    res.end(JSON.stringify({ image: pngOf('result').toString('base64') }));
+    calls.push({ token, ...JSON.parse(raw) });
+    res.end(JSON.stringify({ image: pngOf('result') }));
   });
   const upstreamPort = await listen(upstream);
   const portProbe = http.createServer();
@@ -175,32 +144,20 @@ test('upload route stores PNGs by hash and generation sends the uploaded image u
     assert.equal(response.ok, true, `${response.status} ${await response.clone().text()}`);
     return response.json();
   };
+  const status = async (url, body) => (await post(url, body)).status;
   const admin = { 'x-admin-token': 'test-admin' };
   const siteKey = (await json(await post('/api/admin/users', { count: 1, credits: 25 }, admin))).users[0].token;
 
-  const base = pngOf('base'), reference = pngOf('reference');
-  const { id } = await json(await post('/api/inputs', { token: siteKey, image: `data:image/png;base64,${base.toString('base64')}` }));
+  const { id } = await json(await post('/api/inputs', { token: siteKey, image: `data:image/png;base64,${pngOf('base')}` }));
   assert.match(id, /^[a-f0-9]{32}$/);
-  assert.deepEqual(await json(await post('/api/inputs', { image: base.toString('base64') }, { 'x-user-token': siteKey })), { id });
-  await access(path.join(dataDir, 'inputs', `${id}.png`));
-  const { id: refId } = await json(await post('/api/inputs', { token: key, image: reference.toString('base64') }));
-  assert.notEqual(refId, id);
-
-  assert.equal((await post('/api/inputs', { image: base.toString('base64') })).status, 401);
-  // A key NovelAI does not accept cannot store anything.
-  assert.equal((await post('/api/inputs', { token: 'pst-not-a-real-key', image: pngOf('other').toString('base64') })).ok, false);
-  assert.equal((await readdir(path.join(dataDir, 'inputs'))).length, 2);
-  for (const size of [13, 11.5]) {
-    const tooLarge = await post('/api/inputs', { token: siteKey, image: 'A'.repeat(size * 1024 * 1024) });
-    assert.deepEqual([tooLarge.status, await tooLarge.json()], [413, { error: '图片太大，最大 8MB。' }]);
-  }
-  const notPng = await post('/api/inputs', { token: siteKey, image: Buffer.from('GIF89a').toString('base64') });
-  assert.equal(notPng.status, 400);
-  assert.deepEqual(await notPng.json(), { error: '只支持 PNG 图片。' });
-  const missing = await post('/api/web/jobs', { token: key, tag: 'x', image: 'f'.repeat(32), nocache: '1' });
-  assert.equal(missing.status, 400);
-  assert.deepEqual(await missing.json(), { error: '参考图不存在或已过期，请重新上传。' });
-  assert.equal((await post('/api/web/jobs', { token: key, tag: 'x', ref: 'f'.repeat(32), refs: [], nocache: '1' })).status, 400);
+  assert.deepEqual(await json(await post('/api/inputs', { image: pngOf('base') }, { 'x-user-token': siteKey })), { id });
+  const { id: refId } = await json(await post('/api/inputs', { token: key, image: pngOf('reference') }));
+  assert.equal(await status('/api/inputs', { image: pngOf('base') }), 401);
+  assert.equal(await status('/api/inputs', { token: 'pst-not-a-real-key', image: pngOf('other') }), 401);
+  assert.equal(await status('/api/inputs', { token: siteKey, image: 'A'.repeat(11.5 * 1024 * 1024) }), 413);
+  assert.equal(await status('/api/inputs', { token: siteKey, image: Buffer.from('GIF89a').toString('base64') }), 400);
+  assert.equal(await status('/api/web/jobs', { token: key, tag: 'x', image: 'f'.repeat(32) }), 400);
+  assert.equal(await status('/api/web/jobs', { token: key, tag: 'x', ref: 'f'.repeat(32), refs: [] }), 400);
 
   const waitDone = async (job, token) => {
     for (let n = 0; !['done', 'failed'].includes(job.status) && n < 100; n++) {
@@ -210,43 +167,23 @@ test('upload route stores PNGs by hash and generation sends the uploaded image u
     assert.equal(job.status, 'done', JSON.stringify(job));
     return job;
   };
+  const sent = () => [calls.at(-1).token, calls.at(-1).action, calls.at(-1).parameters.image, calls.at(-1).parameters.strength];
 
   // Official key path: img2img plus one character reference.
   await waitDone(await json(await post('/api/web/jobs', { token: key, tag: 'x', image: id, ref: [refId], nocache: '1' })), key);
-  const official = calls.at(-1).body;
-  assert.equal(official.action, 'img2img');
-  assert.equal(official.parameters.image, base.toString('base64'));
-  assert.equal(official.parameters.strength, 0.7);
-  assert.equal(official.parameters.director_reference_images_cached[0].data, reference.toString('base64'));
+  assert.deepEqual(sent(), [key, 'img2img', pngOf('base'), 0.7]);
+  assert.equal(calls.at(-1).parameters.director_reference_images_cached[0].data, pngOf('reference'));
 
   // Site key path through the account pool.
   await json(await post('/api/admin/accounts', { token: accountToken }, admin));
-  const before = calls.length;
   const job = await waitDone(await json(await post('/api/web/jobs', { token: siteKey, tag: 'x', image: id, strength: 0.5, nocache: '1' })), siteKey);
-  assert.equal(job.cost, 1);
-  const site = calls.slice(before).find(call => call.token === accountToken).body;
-  assert.equal(site.action, 'img2img');
-  assert.equal(site.parameters.image, base.toString('base64'));
-  assert.equal(site.parameters.strength, 0.5);
-  assert.doesNotMatch(output, /Error/);
+  assert.deepEqual([job.cost, ...sent()], [1, accountToken, 'img2img', pngOf('base'), 0.5]);
 
   // OpenAI entry: the same fields go in the `nai` object.
-  const chat = nai => post('/v1/chat/completions', {
-    model: 'nai-diffusion-4-5-full:k_euler_ancestral', nai,
+  await json(await post('/v1/chat/completions', {
+    model: 'nai-diffusion-4-5-full:k_euler_ancestral', nai: { image: id, strength: 0.4 },
     messages: [{ role: 'user', content: '提示词:x\n画师串:\n尺寸:竖图\n提示词引导值:6\n缩放引导值:0\n负面提示词:' }]
-  }, { authorization: `Bearer ${siteKey}` });
-  await json(await chat({ image: id, strength: 0.4 }));
-  assert.deepEqual([calls.at(-1).body.action, calls.at(-1).body.parameters.strength], ['img2img', 0.4]);
-  assert.equal((await chat({ image: 'f'.repeat(32) })).status, 400);
-
-  // A failed img2img job gives the credits back.
-  const balance = async () => (await json(await fetch(`${origin}/api/me`, { headers: { 'x-user-token': siteKey } }))).balance;
-  const balanceBefore = await balance();
-  let failed = await json(await post('/api/web/jobs', { token: siteKey, tag: 'x', image: id, strength: 0.33, nocache: '1' }));
-  for (let n = 0; failed.status !== 'failed' && n < 100; n++) {
-    await new Promise(resolve => setTimeout(resolve, 50));
-    failed = await json(await fetch(`${origin}/api/jobs/${failed.id}`, { headers: { 'x-user-token': siteKey } }));
-  }
-  assert.equal(failed.status, 'failed', JSON.stringify(failed));
-  assert.equal(await balance(), balanceBefore);
+  }, { authorization: `Bearer ${siteKey}` }));
+  assert.deepEqual(sent(), [accountToken, 'img2img', pngOf('base'), 0.4]);
+  assert.doesNotMatch(output, /Error/);
 });

@@ -5,7 +5,6 @@ import { sizeMap } from '../public/generation-pricing.js';
 
 export const MAX_STEPS = 50;
 export const DIRECT_URL_MAX_STEPS = 28;
-const maxReferenceImages = 4;
 const referenceTypes = ['character', 'style', 'character_style', 'costume'];
 
 export function normalizeNovelAiRequest(input, settings, options = {}) {
@@ -38,11 +37,9 @@ export function normalizeNovelAiRequest(input, settings, options = {}) {
   };
   // Optional keys only when supplied: the cache key hashes the whole request.
   if (input.image) {
-    Object.assign(request, {
-      image: inputImageId(input.image),
-      strength: clampNumber(input.strength ?? 0.7, 0.01, 0.99),
-      noise: clampNumber(input.noise ?? 0, 0, 0.99)
-    });
+    request.image = inputImageId(input.image);
+    request.strength = clampNumber(input.strength ?? 0.7, 0.01, 0.99);
+    request.noise = clampNumber(input.noise ?? 0, 0, 0.99);
   }
   const refs = listParam(input.ref).filter(Boolean);
   if (refs.length) request.refs = normalizeReferences(refs, input, request.model);
@@ -57,19 +54,15 @@ export function inputImageIds(input) {
 function normalizeReferences(ids, input, model) {
   const v5 = model.startsWith('nai-diffusion-5');
   if (!v5 && !model.startsWith('nai-diffusion-4-5')) throw badRequest('该模型不支持角色参考。');
-  if (ids.length > maxReferenceImages) throw badRequest(`角色参考最多 ${maxReferenceImages} 张。`);
+  if (ids.length > 4) throw badRequest('角色参考最多 4 张。');
   const [types, strengths, fidelities, outfits] = ['ref_type', 'ref_strength', 'ref_fidelity', 'ref_outfit'].map((key) => listParam(input[key]));
   return ids.map((id, index) => {
     const type = types[index] || 'character';
-    if (!referenceTypes.includes(type)) throw badRequest(`不支持的参考类型：${type}`);
-    if (type === 'costume' && !v5) throw badRequest('V4.5 不支持服装参考。');
-    const image = inputImageId(id);
+    if (!referenceTypes.includes(type) || (type === 'costume' && !v5)) throw badRequest(`不支持的参考类型：${type}`);
     const strength = clampNumber(strengths[index] || 1, v5 ? -5 : 0, v5 ? 5 : 1);
-    const outfit = ['character', 'character_style'].includes(type)
-      && (outfits[index] ? ['1', 'true'].includes(outfits[index]) : type === 'character_style');
-    return v5
-      ? { image, type, strength, outfit }
-      : { image, type, strength, fidelity: clampNumber(fidelities[index] || 1, 0, 1) };
+    if (!v5) return { image: inputImageId(id), type, strength, fidelity: clampNumber(fidelities[index] || 1, 0, 1) };
+    const outfit = outfits[index] ? ['1', 'true'].includes(outfits[index]) : type === 'character_style';
+    return { image: inputImageId(id), type, strength, outfit: type.startsWith('character') && outfit };
   });
 }
 
@@ -787,14 +780,8 @@ function noop() {}
 
 function buildNovelAiParameters(request) {
   const parameters = isModernImageModel(request.model) ? buildV4Parameters(request) : buildLegacyParameters(request);
-  return Object.assign(parameters, inputImageParameters(request));
-}
-
-function inputImageParameters(request) {
   const { image, refs, inputData = {} } = request;
-  const parameters = image
-    ? { image: inputData[image], strength: request.strength, noise: request.noise, extra_noise_seed: request.seed - 1 }
-    : {};
+  if (image) Object.assign(parameters, { image: inputData[image], strength: request.strength, noise: request.noise, extra_noise_seed: request.seed - 1 });
   if (!refs) return parameters;
   const v5 = request.model.startsWith('nai-diffusion-5');
   return Object.assign(parameters, {

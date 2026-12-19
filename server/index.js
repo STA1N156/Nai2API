@@ -17,7 +17,6 @@ const publicDir = path.join(rootDir, 'public');
 const dataDir = process.env.DATA_DIR || path.join(rootDir, 'data');
 const imageDir = path.join(dataDir, 'images');
 const inputImageDir = path.join(dataDir, 'inputs');
-const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 let inputImageCleanupAt = 0;
 const port = Number(process.env.PORT || 8080);
 const host = process.env.HOST || '0.0.0.0';
@@ -87,6 +86,7 @@ await store.init();
 await cleanupInterruptedStartupJobs();
 await cleanupStaleActiveJobs('startup');
 await mkdir(imageDir, { recursive: true });
+await mkdir(inputImageDir, { recursive: true });
 await migrateInlineImages();
 await ensureAccountRouteIds();
 await applyRuntimeSettings();
@@ -592,14 +592,10 @@ async function route(req, res) {
   }
 
   if (method === 'POST' && url.pathname === '/api/inputs') {
-    const body = await readJson(req, 12 * 1024 * 1024);
+    const body = await readJson(req);
     const token = String(body.token || tokenFrom(req, url) || '');
-    if (isOfficialKey(token)) {
-      await officialKeyInfo(token);
-    } else {
-      const user = await store.readUserByToken(token);
-      if (!user || user.enabled === false) throw httpError(401, 'invalid token.');
-    }
+    const user = isOfficialKey(token) ? await officialKeyInfo(token) : await store.readUserByToken(token);
+    if (!user || user.enabled === false) throw httpError(401, 'invalid token.');
     sendJson(res, 200, { id: await saveInputImage(body.image) });
     return;
   }
@@ -3351,15 +3347,9 @@ async function removeStoredImages(images) {
 async function saveInputImage(value) {
   const buffer = Buffer.from(String(value || '').replace(/^data:[^,]*,/, ''), 'base64');
   if (buffer.length > 8 * 1024 * 1024) throw httpError(413, '图片太大，最大 8MB。');
-  if (!buffer.subarray(0, 8).equals(pngSignature)) throw httpError(400, '只支持 PNG 图片。');
+  if (buffer.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') throw httpError(400, '只支持 PNG 图片。');
   const id = createHash('sha256').update(buffer).digest('hex').slice(0, 32);
-  const file = inputImagePath(id);
-  const now = new Date();
-  await mkdir(inputImageDir, { recursive: true });
-  await writeFile(file, buffer, { flag: 'wx' }).catch((error) => {
-    if (error.code !== 'EEXIST') throw error;
-    return utimes(file, now, now);
-  });
+  await writeFile(inputImagePath(id), buffer);
   cleanupInputImages().catch((error) => console.error('Failed to cleanup input images:', error));
   return id;
 }
@@ -3376,28 +3366,19 @@ async function cleanupInputImages() {
 
 async function assertInputImages(input) {
   const now = new Date();
-  for (const id of inputImageIds(input)) {
-    await utimes(inputImagePath(id), now, now).catch(() => {
-      throw httpError(400, '参考图不存在或已过期，请重新上传。');
-    });
-  }
+  await Promise.all(inputImageIds(input).map((id) => utimes(inputImagePath(id), now, now))).catch(() => {
+    throw httpError(400, '参考图不存在或已过期，请重新上传。');
+  });
 }
 
 // Attaches base64 data to a copy only; job requests are persisted and must stay small.
 async function withInputImageData(request) {
   const ids = inputImageIds(request);
   if (!ids.length) return request;
+  await assertInputImages(request);
   const inputData = {};
-  for (const id of ids) inputData[id] = (await readInputImage(id)).toString('base64');
+  for (const id of ids) inputData[id] = await readFile(inputImagePath(id), 'base64');
   return { ...request, inputData };
-}
-
-async function readInputImage(id) {
-  try {
-    return await readFile(inputImagePath(id));
-  } catch {
-    throw httpError(400, '参考图不存在或已过期，请重新上传。');
-  }
 }
 
 function inputImagePath(id) {
@@ -4046,15 +4027,11 @@ async function serveStatic(urlPath, res, options = {}) {
   }
 }
 
-async function readJson(req, maxBytes = Infinity) {
+async function readJson(req) {
   const chunks = [];
-  let size = 0;
   for await (const chunk of req) {
-    size += chunk.length;
-    // Keep draining so the client still receives the 413 response.
-    if (size <= maxBytes) chunks.push(chunk);
+    chunks.push(chunk);
   }
-  if (size > maxBytes) throw httpError(413, '图片太大，最大 8MB。');
   if (!chunks.length) return {};
   try {
     return JSON.parse(Buffer.concat(chunks).toString('utf8'));
