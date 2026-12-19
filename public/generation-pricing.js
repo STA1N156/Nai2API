@@ -13,15 +13,17 @@ export const sizeMap = {
 // Shared site pricing: standard <=28-step images cost 1/6 credits.
 // Paid sizes/steps follow NovelAI's single-image formula (SMEA/DYN are disabled).
 // Verified 2026-10-05: https://novelai.net/_next/static/chunks/1601-6ba10aad6d763f0c.js
-export function generationPrice({ size = '竖图', width, height, model, steps = 28 } = {}, { official = false, freeStandard = false } = {}) {
+// img2img scales the formula tier by strength; each character reference adds 5 per image.
+export function generationPrice({ size = '竖图', width, height, model, steps = 28, image, strength, refs = [] } = {}, { official = false, freeStandard = false } = {}) {
   const dimensions = sizeMap[size] || sizeMap['竖图'];
   const pixels = Number(width ?? dimensions.width) * Number(height ?? dimensions.height);
   const v5 = model === 'nai-diffusion-5-full';
+  const references = 5 * refs.length;
   if (steps <= 28 && pixels <= 1024 * 1024) {
-    if (!official) return v5 ? 6 : 1;
-    if (freeStandard) return 0;
+    if (!official) return (v5 ? 6 : 1) + references;
+    if (freeStandard) return references;
   }
   const base = Math.ceil(2.951823174884865e-6 * pixels + 5.753298233447344e-7 * pixels * steps);
   // Round BEFORE the V5 multiplier, then round again, exactly as on the official site.
-  return Math.max(2, Math.ceil(base * (v5 ? 1.5 : 1)));
+  return Math.max(2, Math.ceil(base * (v5 ? 1.5 : 1) * (image ? strength : 1))) + references;
 }

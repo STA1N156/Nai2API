@@ -1,5 +1,6 @@
 import { enhanceSelects, refreshSelect } from './select-ui.js';
 import { generationPrice, sizeMap } from './generation-pricing.js';
+import { baseImagePlan, referencePlan } from './reference-sizes.js';
 
 const state = {
   settings: null,
@@ -22,7 +23,9 @@ const state = {
   previewLastX: 0,
   previewLastY: 0,
   lastPreviewWheelAt: 0,
-  convertingPrompt: false
+  convertingPrompt: false,
+  baseImage: null,
+  references: []
 };
 
 const ids = [
@@ -51,6 +54,13 @@ const ids = [
   'scaleInput',
   'cfgInput',
   'negativeInput',
+  'baseImageFile',
+  'baseImagePreview',
+  'baseImageRemoveBtn',
+  'img2imgStrengthInput',
+  'img2imgNoiseInput',
+  'referenceFile',
+  'referenceList',
   'directGenerateBtn',
   'generationCountControl',
   'copySnippetTopBtn',
@@ -216,7 +226,7 @@ function bindEvents() {
   el.generationCountControl.querySelectorAll('[data-generation-count]').forEach((button) => {
     button.addEventListener('click', () => setGenerationCount(button.dataset.generationCount));
   });
-  el.copySnippetTopBtn.addEventListener('click', () => copyText(buildSnippet(), '嵌入代码已复制'));
+  el.copySnippetTopBtn.addEventListener('click', copySnippet);
   el.imageFrame.addEventListener('click', handleResultPreview);
   el.resultPreviewImage.addEventListener('click', toggleResultZoom);
   el.resultPreviewImage.addEventListener('pointerdown', startPreviewDrag);
@@ -267,6 +277,7 @@ function bindEvents() {
   });
   el.artistPresetInput.addEventListener('change', applyArtistPreset);
   el.modelInput.addEventListener('change', () => {
+    renderReferences();
     populateSizeOptions();
     updateUrlOutputs();
     updateGenerateCostLabel();
@@ -278,6 +289,13 @@ function bindEvents() {
     syncArtistPresetSelection();
     updateUrlOutputs();
   });
+  [el.img2imgStrengthInput, el.img2imgNoiseInput].forEach((input) => input.addEventListener('input', () => {
+    updateParameterValue(input);
+    updatePrices();
+  }));
+  el.baseImageFile.addEventListener('change', addBaseImage);
+  el.baseImageRemoveBtn.addEventListener('click', () => setBaseImage(null));
+  el.referenceFile.addEventListener('change', addReferences);
 }
 
 function updateParameterValue(input) {
@@ -468,6 +486,132 @@ function setMergePanelOpen(isOpen) {
   el.toggleMergeBtn.setAttribute('aria-expanded', String(isOpen));
 }
 
+function updatePrices() {
+  populateSizeOptions();
+  updateUrlOutputs();
+}
+
+async function readImageFile(file) {
+  const bitmap = await createImageBitmap(file).catch(() => showToast('图片读取失败', true));
+  return bitmap && { bitmap, url: URL.createObjectURL(file), ids: {} };
+}
+
+async function addBaseImage() {
+  const image = await readImageFile(el.baseImageFile.files[0]);
+  el.baseImageFile.value = '';
+  if (image) setBaseImage(image);
+}
+
+function setBaseImage(image) {
+  if (state.baseImage) URL.revokeObjectURL(state.baseImage.url);
+  state.baseImage = image;
+  el.baseImagePreview.hidden = !image;
+  if (image) el.baseImagePreview.querySelector('img').src = image.url;
+  updatePrices();
+}
+
+async function addReferences() {
+  for (const file of [...el.referenceFile.files].slice(0, 4 - state.references.length)) {
+    const image = await readImageFile(file);
+    if (image) state.references.push({ ...image, type: 'character_style', strength: 1, fidelity: 1, outfit: true });
+  }
+  el.referenceFile.value = '';
+  renderReferences();
+  updatePrices();
+}
+
+function renderReferences() {
+  const v5 = el.modelInput.value.startsWith('nai-diffusion-5');
+  el.referenceList.replaceChildren(...state.references.map((reference) => {
+    if (!v5 && reference.type === 'costume') Object.assign(reference, { type: 'character_style', outfit: true });
+    if (!v5) reference.strength = Math.min(Math.max(reference.strength, 0), 1);
+    return referenceRow(reference, v5);
+  }));
+}
+
+function referenceRange(key, label, min, max, value) {
+  return `<div class="parameter-field">
+    <div class="parameter-label"><label>${label}</label></div>
+    <div class="parameter-range">
+      <input data-key="${key}" type="range" min="${min}" max="${max}" step="0.05" value="${value}" aria-label="${label}" />
+      <output aria-hidden="true">${value}</output>
+    </div>
+  </div>`;
+}
+
+function referenceRow(reference, v5) {
+  const row = document.createElement('div');
+  row.className = 'reference-item';
+  const types = [['character_style', '角色＋画风'], ['character', '角色'], ['style', '画风'], ['costume', '服装']].slice(0, v5 ? 4 : 3);
+  row.innerHTML = `<img class="input-thumb" src="${reference.url}" alt="参考图" />
+    <div class="reference-fields">
+      <select aria-label="参考类型">${types.map(([type, label]) => `<option value="${type}"${type === reference.type ? ' selected' : ''}>${label}</option>`).join('')}</select>
+      ${referenceRange('strength', '强度', v5 ? -5 : 0, v5 ? 5 : 1, reference.strength)}
+      ${v5 ? '' : referenceRange('fidelity', '保真度', 0, 1, reference.fidelity)}
+      ${v5 && reference.type.startsWith('character') ? `<label class="checkline"><input type="checkbox"${reference.outfit ? ' checked' : ''} />保持同一套服装</label>` : ''}
+    </div>
+    <button class="ghost" type="button">移除</button>`;
+  row.querySelectorAll('[data-key]').forEach((input) => input.addEventListener('input', () => {
+    reference[input.dataset.key] = Number(input.value);
+    updateParameterValue(input);
+  }));
+  row.querySelector('select').addEventListener('change', (event) => {
+    reference.type = event.target.value;
+    reference.outfit = reference.type === 'character_style';
+    renderReferences();
+  });
+  row.querySelector('[type="checkbox"]')?.addEventListener('change', (event) => {
+    reference.outfit = event.target.checked;
+  });
+  row.lastElementChild.addEventListener('click', () => {
+    URL.revokeObjectURL(reference.url);
+    state.references.splice(state.references.indexOf(reference), 1);
+    renderReferences();
+    updatePrices();
+  });
+  enhanceSelects(row);
+  return row;
+}
+
+async function imageInputParams() {
+  const fields = {};
+  if (state.baseImage) {
+    const { width, height } = sizeMap[el.sizeInput.value];
+    const { bitmap } = state.baseImage;
+    fields.image = await uploadImageInput(state.baseImage, baseImagePlan(bitmap.width, bitmap.height, width, height));
+    fields.strength = Number(el.img2imgStrengthInput.value);
+    fields.noise = Number(el.img2imgNoiseInput.value);
+  }
+  if (state.references.length) {
+    const v5 = el.modelInput.value.startsWith('nai-diffusion-5');
+    fields.ref = await Promise.all(state.references.map((reference) =>
+      uploadImageInput(reference, referencePlan(reference.bitmap.width, reference.bitmap.height, v5))));
+    for (const key of ['type', 'strength', v5 ? 'outfit' : 'fidelity']) {
+      fields[`ref_${key}`] = state.references.map((reference) => reference[key]);
+    }
+  }
+  return fields;
+}
+
+async function uploadImageInput(item, plan) {
+  // The same plan always draws the same pixels, so its id is reused.
+  const key = JSON.stringify(plan);
+  if (!item.ids[key]) {
+    const canvas = Object.assign(document.createElement('canvas'), { width: plan.width, height: plan.height });
+    const context = canvas.getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    context.fillStyle = plan.background || 'transparent';
+    context.fillRect(0, 0, plan.width, plan.height);
+    context.drawImage(item.bitmap, plan.dx, plan.dy, plan.dw, plan.dh);
+    item.ids[key] = (await api('/api/inputs', {
+      method: 'POST',
+      body: { token: el.userToken.value.trim(), image: canvas.toDataURL('image/png') },
+      timeoutMs: 60000
+    })).id;
+  }
+  return item.ids[key];
+}
+
 function collectParams() {
   return {
     token: el.userToken.value.trim(),
@@ -529,9 +673,15 @@ function clampUrlParams(values) {
   };
 }
 
-function buildSnippet() {
-  const url = buildReadableGenerateUrl({ token: collectParams().token || 'STA1N-XXXXXX', tag: '$1' });
+function buildSnippet(fields = {}) {
+  const url = buildReadableGenerateUrl({ token: collectParams().token || 'STA1N-XXXXXX', tag: '$1' })
+    + Object.entries(fields).map(([key, value]) => `&${key}=${value}`).join('');
   return `<div style="width: auto; height: auto; max-width: 100%; box-sizing: border-box; padding: 2px; border: 1px solid rgba(255,255,255,0.58); background: rgba(255,255,255,0.32); position: relative; border-radius: 12px; overflow: hidden; display: inline-flex; justify-content: center; align-items: center; box-shadow: 0 4px 14px rgba(148,163,184,0.06);"><img src="${url}"  alt="生成图片" style="max-width: 100%; height: auto; width: auto; display: block; object-fit: contain; border-radius: 9px; transition: transform 0.3s ease;"></div>`;
+}
+
+async function copySnippet() {
+  const fields = await imageInputParams().catch((error) => showToast(error.message, true));
+  if (fields) await copyText(buildSnippet(fields), '嵌入代码已复制');
 }
 
 function updateUrlOutputs() {
@@ -578,7 +728,7 @@ async function startJob() {
     startPreviewFeed(params.token);
     const job = await api('/api/web/jobs', {
       method: 'POST',
-      body: jobRequestBody(params)
+      body: { ...jobRequestBody(params), ...await imageInputParams() }
     });
     state.previewJobs.set(job.id, null);
     el.jobText.textContent = jobStatusText(job);
@@ -596,9 +746,10 @@ async function startBatchJobs(count) {
   setGenerateBusy(true);
   renderBatchLoading(count);
   const params = collectParams();
+  const fields = imageInputParams();
   startPreviewFeed(params.token);
   const results = await Promise.allSettled(
-    Array.from({ length: count }, (_, index) => runBatchJob(index, params))
+    Array.from({ length: count }, (_, index) => runBatchJob(index, params, fields))
   );
   const completed = results.filter((result) => result.status === 'fulfilled').length;
   const failed = count - completed;
@@ -610,13 +761,13 @@ async function startBatchJobs(count) {
   showToast(failed ? `${completed} 张生成成功，${failed} 张失败` : `${completed} 张图片已生成`, failed > 0);
 }
 
-async function runBatchJob(index, params) {
+async function runBatchJob(index, params, fields) {
   let jobId;
   try {
     updateBatchCard(index, '正在提交', 0);
     const job = await api('/api/web/jobs', {
       method: 'POST',
-      body: jobRequestBody(params)
+      body: { ...jobRequestBody(params), ...await fields }
     });
     jobId = job.id;
     state.previewJobs.set(job.id, index);
@@ -1170,7 +1321,8 @@ function totalGenerationCost() {
 
 function generationCost(size = el.sizeInput.value) {
   const model = el.modelInput.value;
-  return generationPrice({ size, model, steps: normalizeSteps(el.stepsInput.value) }, {
+  const { baseImage: image, references: refs } = state;
+  return generationPrice({ size, model, steps: normalizeSteps(el.stepsInput.value), image, strength: Number(el.img2imgStrengthInput?.value), refs }, {
     official: usesOfficialKey(),
     freeStandard: state.officialAccount?.freeStandard?.[model === 'nai-diffusion-5-full' ? 'v5' : 'v45'] === true
   });

@@ -164,6 +164,25 @@ V5   = max(2, ceil(基础费用 × 1.5))
 
 URL 和原任务 API 仍最高 28 步，OpenAI 固定 28 步；这些入口的高分辨率价格也按上表更新。
 
+### 图生图与角色参考
+
+先 `POST /api/inputs` 上传图片换图片 ID，出图时只传 ID。请求体是 `{ "token": "STA1N-xxxxxx", "image": "<PNG 的 base64，可带 data:image/png;base64, 前缀>" }`，返回 `{ "id": "<32 位图片 ID>" }`，`token` 也可以填官方 `pst-` 密钥。只收 PNG，最大 8MB；同一张图得到同一个 ID。图片 30 天没被用到会自动删除，过期后出图会提示重新上传。不提供下载。
+
+`POST /api/web/jobs`、`POST /api/jobs` 和 `GET /generate` 都支持下面的参数，OpenAI 兼容接口放在 `nai` 对象里传（列表参数可传数组，也可用逗号分隔，按位置对应 `ref`）：
+
+| 参数 | 说明 |
+| --- | --- |
+| `image` | 图生图底图 ID |
+| `strength` | 图生图重绘强度，默认 `0.7`，范围 0.01–0.99 |
+| `noise` | 图生图噪声，默认 `0`，范围 0–0.99 |
+| `ref` | 角色参考图 ID，最多 4 张（站内限制），仅 V4.5 / V5 |
+| `ref_type` | `character`（默认）、`style`、`character_style`、`costume`（仅 V5） |
+| `ref_strength` | 参考强度，默认 `1`；V4.5 范围 0–1，V5 范围 -5–5 |
+| `ref_fidelity` | 保真度，默认 `1`，范围 0–1，仅 V4.5 |
+| `ref_outfit` | 保持同一套服装，`1`/`true` 为开，仅 V5 的 `character`、`character_style`；不传时 `character_style` 默认开、`character` 默认关 |
+
+计费：按公式计价的图生图在取整前再乘强度，即 V4.5 = `max(2, ceil(基础费用 × 强度))`，V5 = `max(2, ceil(基础费用 × 1.5 × 强度))`；站内标准图仍是 1/6 点。每张参考图每出一张图另加 5 点，官方密钥同样按 5 Anlas 预计。底图尺寸可以和出图尺寸不同（网页会先裁成出图尺寸）；参考图要由调用方自己处理成官方尺寸（网页会自动处理）。
+
 ### 图片直链
 
 ```text
@@ -328,6 +347,7 @@ Nai2API 使用 SQLite 元数据 + 图片文件的方式存储，默认路径：
 ```text
 /data/library.sqlite
 /data/images/
+/data/inputs/
 ```
 
 `library.sqlite` 包含：
@@ -340,7 +360,7 @@ Nai2API 使用 SQLite 元数据 + 图片文件的方式存储，默认路径：
 - 图片缓存元数据
 - 操作流水
 
-真实图片文件存放在 `/data/images/`。旧版本的 `/data/library.json` 会在第一次启动时自动导入到 `/data/library.sqlite`；迁移成功后，旧的 `library.json` / `library.json.bak` 会被删除来腾出空间。
+真实图片文件存放在 `/data/images/`。图生图底图和角色参考图存放在 `/data/inputs/`，30 天没用过的会自动清理。旧版本的 `/data/library.json` 会在第一次启动时自动导入到 `/data/library.sqlite`；迁移成功后，旧的 `library.json` / `library.json.bak` 会被删除来腾出空间。
 
 SQLite 会按记录写入数据，不再每次改余额、任务或图片缓存时重写整个 `library.json`，高并发生成时更稳。数据库内部会把用户、账号、任务、图片、流水等拆到独立表里；图片缓存列表会直接用 SQLite 分页和筛选，不再扫描全部图片记录。
 

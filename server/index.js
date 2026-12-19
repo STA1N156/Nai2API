@@ -1,12 +1,13 @@
 import http from 'node:http';
 import { JobPreviews } from './job-previews.js';
 import { isOfficialKey, officialKeyOwner, officialKeyError, OfficialKeyJobs } from './official-key-jobs.js';
+import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JsonStore, MAX_CACHE_IMAGES_LIMIT, createId, createPublicToken, defaultArtist2_5D, hashObject, legacyDefaultArtist, maskToken, normalizeDb } from './store.js';
-import { MAX_STEPS, DIRECT_URL_MAX_STEPS, buildErrorImage, fetchNovelAiAccountQuota, generateNovelAiImage, normalizeNovelAiRequest } from './providers.js';
+import { MAX_STEPS, DIRECT_URL_MAX_STEPS, buildErrorImage, fetchNovelAiAccountQuota, generateNovelAiImage, inputImageIds, normalizeNovelAiRequest } from './providers.js';
 import { generationPrice, sizeMap } from '../public/generation-pricing.js';
 import { adminPromptApiConfig, convertChinesePrompt, fetchPromptApiModels, isPromptApiConfigured, normalizePromptApiConfig, publicPromptApiConfig } from './prompt-api.js';
 
@@ -15,6 +16,8 @@ const rootDir = path.resolve(__dirname, '..');
 const publicDir = path.join(rootDir, 'public');
 const dataDir = process.env.DATA_DIR || path.join(rootDir, 'data');
 const imageDir = path.join(dataDir, 'images');
+const inputImageDir = path.join(dataDir, 'inputs');
+let inputImageCleanupAt = 0;
 const port = Number(process.env.PORT || 8080);
 const host = process.env.HOST || '0.0.0.0';
 const adminToken = process.env.ADMIN_TOKEN || '123456';
@@ -35,7 +38,7 @@ const openAiFixedSteps = 28;
 const jobStreamProgress = new Map();
 const jobPreviews = new JobPreviews();
 const officialJobs = new OfficialKeyJobs({
-  generate: (request, account, options) => generateNovelAiImage(request, account, process.env, options),
+  generate: async (request, account, options) => generateNovelAiImage(await withInputImageData(request), account, process.env, options),
   saveImage: saveOfficialImage,
   findImage: cacheKey => store.findImageByCacheKey(cacheKey),
   previews: jobPreviews
@@ -83,6 +86,7 @@ await store.init();
 await cleanupInterruptedStartupJobs();
 await cleanupStaleActiveJobs('startup');
 await mkdir(imageDir, { recursive: true });
+await mkdir(inputImageDir, { recursive: true });
 await migrateInlineImages();
 await ensureAccountRouteIds();
 await applyRuntimeSettings();
@@ -587,9 +591,19 @@ async function route(req, res) {
     return;
   }
 
+  if (method === 'POST' && url.pathname === '/api/inputs') {
+    const body = await readJson(req);
+    const token = String(body.token || tokenFrom(req, url) || '');
+    const user = isOfficialKey(token) ? await officialKeyInfo(token) : await store.readUserByToken(token);
+    if (!user || user.enabled === false) throw httpError(401, 'invalid token.');
+    sendJson(res, 200, { id: await saveInputImage(body.image) });
+    return;
+  }
+
   if (method === 'POST' && ['/api/jobs', '/api/web/jobs'].includes(url.pathname)) {
     const body = await readJson(req);
     if (body.edit) throw httpError(400, '图片编辑功能已移除，请刷新页面后重试。');
+    await assertInputImages(body);
     const token = String(body.token || tokenFrom(req, url) || '');
     if (isOfficialKey(token)) {
       sendJson(res, 202, await createOfficialJob(token, body, url.pathname === '/api/web/jobs'));
@@ -680,6 +694,7 @@ async function route(req, res) {
 async function handleDirectGenerate(url, res) {
   const token = String(url.searchParams.get('token') || '').trim();
   const rawParams = Object.fromEntries(url.searchParams.entries());
+  await assertInputImages(rawParams);
   if (isOfficialKey(token)) {
     const snapshot = await createOfficialJob(token, rawParams, false, directGenerateTimeoutMs);
     const job = await officialJobs.get(snapshot.id, token).done;
@@ -807,6 +822,7 @@ async function handleOpenAiChatCompletion(req, res) {
   const body = await readJson(req);
   const settings = await store.readSettings();
   const parsed = parseOpenAiImageRequest(body, settings);
+  await assertInputImages(parsed.request);
   const deadline = Date.now() + openAiChatTimeoutMs;
   const job = await createJob(token, parsed.request, {
     deadlineAt: new Date(deadline).toISOString(),
@@ -887,6 +903,9 @@ function parseOpenAiImageRequest(body = {}, settings = {}) {
     nocache: nai.nocache ?? body.nocache ?? '1',
     noise_schedule: nai.noise_schedule ?? nai.noiseSchedule ?? settings.defaults?.noiseSchedule ?? 'karras'
   };
+  for (const key of ['image', 'strength', 'noise', 'ref', 'ref_type', 'ref_strength', 'ref_fidelity', 'ref_outfit']) {
+    if (nai[key] !== undefined) request[key] = nai[key];
+  }
 
   return {
     model: modelParts.original,
@@ -2578,6 +2597,7 @@ async function generateWithAccountRetry(reservation, request, options = {}) {
   const tried = new Set();
   let firstError = null;
   let current = reservation;
+  const novelAiRequest = await withInputImageData(request);
 
   while (true) {
     if (options.signal?.aborted) throw options.signal.reason || new Error('direct generate timeout');
@@ -2590,7 +2610,7 @@ async function generateWithAccountRetry(reservation, request, options = {}) {
         accountId: current.account?.id || '',
         accountRouteId: current.account?.routeId || 0
       });
-      const image = await generateNovelAiImage(request, current.account, process.env, {
+      const image = await generateNovelAiImage(novelAiRequest, current.account, process.env, {
         signal: options.signal,
         forceStream: options.forceStream,
         onProgress: (progress) => options.onProgress?.({
@@ -3324,6 +3344,47 @@ async function removeStoredImages(images) {
   }
 }
 
+async function saveInputImage(value) {
+  const buffer = Buffer.from(String(value || '').replace(/^data:[^,]*,/, ''), 'base64');
+  if (buffer.length > 8 * 1024 * 1024) throw httpError(413, '图片太大，最大 8MB。');
+  if (buffer.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') throw httpError(400, '只支持 PNG 图片。');
+  const id = createHash('sha256').update(buffer).digest('hex').slice(0, 32);
+  await writeFile(inputImagePath(id), buffer);
+  cleanupInputImages().catch((error) => console.error('Failed to cleanup input images:', error));
+  return id;
+}
+
+async function cleanupInputImages() {
+  if (Date.now() - inputImageCleanupAt < 60 * 60 * 1000) return;
+  inputImageCleanupAt = Date.now();
+  const cutoff = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  for (const name of await readdir(inputImageDir)) {
+    const file = path.join(inputImageDir, name);
+    if ((await stat(file)).mtimeMs < cutoff) await rm(file, { force: true });
+  }
+}
+
+async function assertInputImages(input) {
+  const now = new Date();
+  await Promise.all(inputImageIds(input).map((id) => utimes(inputImagePath(id), now, now))).catch(() => {
+    throw httpError(400, '参考图不存在或已过期，请重新上传。');
+  });
+}
+
+// Attaches base64 data to a copy only; job requests are persisted and must stay small.
+async function withInputImageData(request) {
+  const ids = inputImageIds(request);
+  if (!ids.length) return request;
+  await assertInputImages(request);
+  const inputData = {};
+  for (const id of ids) inputData[id] = await readFile(inputImagePath(id), 'base64');
+  return { ...request, inputData };
+}
+
+function inputImagePath(id) {
+  return path.join(inputImageDir, `${id}.png`);
+}
+
 function imageStorageName(id, mimeType = '') {
   return path.join('images', `${id}.${imageExtension(mimeType)}`);
 }
@@ -3729,7 +3790,8 @@ function requiresPaidAccount(request = {}) {
   const dimensions = sizeMap[normalizeSizeName(request.size)];
   return Number(request?.steps) > 28
     || dimensions?.width * dimensions?.height > 1024 * 1024
-    || Number(request?.width) * Number(request?.height) > 1024 * 1024;
+    || Number(request?.width) * Number(request?.height) > 1024 * 1024
+    || request?.refs?.length > 0;
 }
 
 // Retain historical metadata only. New jobs do not estimate or debit upstream points.

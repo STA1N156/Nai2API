@@ -160,6 +160,53 @@
             </label>
           </details>
         </div>
+
+        <div class="form-section">
+          <div class="form-section-title">
+            <span>04</span>
+            <strong>参考图</strong>
+          </div>
+          <details class="advanced-prompts">
+            <summary>图生图</summary>
+            <label class="file-button">
+              选择底图
+              <input id="baseImageFile" type="file" accept="image/png,image/jpeg,image/webp" />
+            </label>
+            <div id="baseImagePreview" class="input-image-row" hidden>
+              <img class="input-thumb" alt="底图" />
+              <button id="baseImageRemoveBtn" class="ghost" type="button">移除</button>
+            </div>
+            <div class="grid-two parameter-grid">
+              <div class="parameter-field">
+                <div class="parameter-label">
+                  <label for="img2imgStrengthInput">重绘强度</label>
+                </div>
+                <div class="parameter-range">
+                  <input id="img2imgStrengthInput" type="range" min="0.01" max="0.99" step="0.01" value="0.7" />
+                  <output for="img2imgStrengthInput" aria-hidden="true">0.7</output>
+                </div>
+              </div>
+              <div class="parameter-field">
+                <div class="parameter-label">
+                  <label for="img2imgNoiseInput">噪声</label>
+                </div>
+                <div class="parameter-range">
+                  <input id="img2imgNoiseInput" type="range" min="0" max="0.99" step="0.01" value="0" />
+                  <output for="img2imgNoiseInput" aria-hidden="true">0</output>
+                </div>
+              </div>
+            </div>
+          </details>
+          <details class="advanced-prompts">
+            <summary>角色参考</summary>
+            <label class="file-button">
+              添加参考图
+              <input id="referenceFile" type="file" accept="image/png,image/jpeg,image/webp" multiple />
+            </label>
+            <div id="referenceList"></div>
+            <p class="prompt-convert-note">最多 4 张，每张参考图每出一张图另加 5 点（官方密钥为 5 Anlas）</p>
+          </details>
+        </div>
       </section>
 
       <section class="panel result-panel" aria-labelledby="resultTitle">

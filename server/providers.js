@@ -5,6 +5,7 @@ import { sizeMap } from '../public/generation-pricing.js';
 
 export const MAX_STEPS = 50;
 export const DIRECT_URL_MAX_STEPS = 28;
+const referenceTypes = ['character', 'style', 'character_style', 'costume'];
 
 export function normalizeNovelAiRequest(input, settings, options = {}) {
   const defaults = settings.defaults || {};
@@ -16,7 +17,7 @@ export function normalizeNovelAiRequest(input, settings, options = {}) {
   const prompt = [artist, tag].filter(Boolean).join('\n');
   const requestedSteps = input.steps ?? defaults.steps;
 
-  return {
+  const request = {
     tag,
     prompt,
     artist,
@@ -34,6 +35,50 @@ export function normalizeNovelAiRequest(input, settings, options = {}) {
     seed: input.seed === undefined || input.seed === '' ? Math.floor(Math.random() * 2 ** 31) : Number(input.seed),
     cost: input.cost === undefined || input.cost === '' ? undefined : Number(input.cost)
   };
+  // Optional keys only when supplied: the cache key hashes the whole request.
+  if (input.image) {
+    request.image = inputImageId(input.image);
+    request.strength = clampNumber(input.strength ?? 0.7, 0.01, 0.99);
+    request.noise = clampNumber(input.noise ?? 0, 0, 0.99);
+  }
+  const refs = listParam(input.ref).filter(Boolean);
+  if (refs.length) request.refs = normalizeReferences(refs, input, request.model);
+  return request;
+}
+
+export function inputImageIds(input) {
+  const refs = input.ref === undefined && Array.isArray(input.refs) ? input.refs.map((ref) => ref?.image) : listParam(input.ref);
+  return [input.image, ...refs].filter(Boolean).map(inputImageId);
+}
+
+function normalizeReferences(ids, input, model) {
+  const v5 = model.startsWith('nai-diffusion-5');
+  if (!v5 && !model.startsWith('nai-diffusion-4-5')) throw badRequest('该模型不支持角色参考。');
+  if (ids.length > 4) throw badRequest('角色参考最多 4 张。');
+  const [types, strengths, fidelities, outfits] = ['ref_type', 'ref_strength', 'ref_fidelity', 'ref_outfit'].map((key) => listParam(input[key]));
+  return ids.map((id, index) => {
+    const type = types[index] || 'character';
+    if (!referenceTypes.includes(type) || (type === 'costume' && !v5)) throw badRequest(`不支持的参考类型：${type}`);
+    const strength = clampNumber(strengths[index] || 1, v5 ? -5 : 0, v5 ? 5 : 1);
+    if (!v5) return { image: inputImageId(id), type, strength, fidelity: clampNumber(fidelities[index] || 1, 0, 1) };
+    const outfit = outfits[index] ? ['1', 'true'].includes(outfits[index]) : type === 'character_style';
+    return { image: inputImageId(id), type, strength, outfit: type.startsWith('character') && outfit };
+  });
+}
+
+function listParam(value) {
+  const items = Array.isArray(value) ? value : String(value ?? '').split(',');
+  return items.map((item) => String(item ?? '').trim());
+}
+
+function inputImageId(value) {
+  const id = String(value);
+  if (!/^[a-f0-9]{32}$/.test(id)) throw badRequest('图片 ID 无效，请重新上传。');
+  return id;
+}
+
+function badRequest(message) {
+  return Object.assign(new Error(message), { statusCode: 400 });
 }
 
 function normalizePromptText(value) {
@@ -72,7 +117,7 @@ export async function generateNovelAiImage(request, account, env, options = {}) 
       'user-agent': 'Mozilla/5.0 Nai2API/1.0'
     },
     body: JSON.stringify({
-      action: 'generate',
+      action: request.image ? 'img2img' : 'generate',
       input: request.prompt,
       model: request.model,
       parameters: buildNovelAiParameters(request)
@@ -124,7 +169,7 @@ async function generateNovelAiImageStream(request, account, env, options = {}) {
       'user-agent': 'Mozilla/5.0 Nai2API/1.0'
     },
     body: JSON.stringify({
-      action: 'generate',
+      action: request.image ? 'img2img' : 'generate',
       input: request.prompt,
       model: request.model,
       parameters,
@@ -734,10 +779,26 @@ function destroySocketQuietly(socket) {
 function noop() {}
 
 function buildNovelAiParameters(request) {
-  if (isModernImageModel(request.model)) {
-    return buildV4Parameters(request);
-  }
+  const parameters = isModernImageModel(request.model) ? buildV4Parameters(request) : buildLegacyParameters(request);
+  const { image, refs, inputData = {} } = request;
+  if (image) Object.assign(parameters, { image: inputData[image], strength: request.strength, noise: request.noise, extra_noise_seed: request.seed - 1 });
+  if (!refs) return parameters;
+  const v5 = request.model.startsWith('nai-diffusion-5');
+  return Object.assign(parameters, {
+    director_reference_images_cached: refs.map((ref) => ({ cache_secret_key: ref.image, data: inputData[ref.image] })),
+    director_reference_descriptions: refs.map((ref) => ({ caption: { base_caption: referenceCaption(ref, v5), char_captions: [] }, legacy_uc: false })),
+    director_reference_information_extracted: refs.map(() => 1),
+    director_reference_strength_values: refs.map((ref) => ref.strength),
+    director_reference_secondary_strength_values: refs.map((ref) => (v5 ? 0 : 1 - ref.fidelity))
+  });
+}
 
+function referenceCaption({ type, outfit }, v5) {
+  if (type === 'character_style') return v5 && !outfit ? 'character&style_anyoutfit' : 'character&style';
+  return v5 && outfit && type === 'character' ? 'character_mainoutfit' : type;
+}
+
+function buildLegacyParameters(request) {
   return {
     width: request.width,
     height: request.height,
