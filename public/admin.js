@@ -133,6 +133,7 @@ const ids = [
   'previewImage',
   'previewTitle',
   'previewInfo',
+  'galleryPrev', 'galleryNext', 'previewCount',
   'toast'
 ];
 const el = Object.fromEntries(ids.map((id) => [id, document.querySelector(`#${id}`)]));
@@ -157,6 +158,7 @@ function selectView(button) {
   const view = button.dataset.view;
   if (state.view === view) return;
   state.view = view;
+  el.clearLogsBtn.hidden = view !== 'overview' && view !== 'logs';
   document.querySelector('[data-view][aria-current]')?.removeAttribute('aria-current');
   button.setAttribute('aria-current', 'page');
   document.querySelectorAll('[data-page]').forEach(page => { page.hidden = page.dataset.page !== view; });
@@ -261,12 +263,19 @@ function bindEvents() {
   window.addEventListener('resize', debounce(() => {
     if (state.view === 'images' && imagePageLimit() !== state.imagePageSize) refreshImages(false);
   }, 320));
-  el.closeImagePreviewBtn.addEventListener('click', closeImagePreview);
-  el.imagePreview.addEventListener('click', (event) => {
-    if (event.target === el.imagePreview) closeImagePreview();
+  el.closeImagePreviewBtn.addEventListener('click', () => el.imagePreview.close());
+  el.imagePreview.addEventListener('click', event => {
+    if (event.target === el.imagePreview) el.imagePreview.close();
   });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && !el.imagePreview.classList.contains('hidden')) closeImagePreview();
+  el.imagePreview.addEventListener('close', () => {
+    el.previewImage.removeAttribute('src');
+    state.previewImages = null;
+  });
+  el.galleryPrev.addEventListener('click', () => showCacheImage(state.previewIndex - 1));
+  el.galleryNext.addEventListener('click', () => showCacheImage(state.previewIndex + 1));
+  el.imagePreview.addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft') showCacheImage(state.previewIndex - 1);
+    if (event.key === 'ArrowRight') showCacheImage(state.previewIndex + 1);
   });
   el.adminToken.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') enterAdmin();
@@ -1187,7 +1196,7 @@ function renderImages(data) {
   if (filterText) el.imageCountText.textContent += ` · ${filterText}`;
   el.metricImages.textContent = Number.isFinite(total) ? total : '统计中';
   el.imageList.innerHTML = state.images.length
-    ? state.images.map(renderImage).join('')
+    ? galleryRows(state.images)
     : '<div class="empty small">暂无缓存图片</div>';
   el.imagePageText.textContent = `第 ${state.imagePage} / ${pageCount} 页`;
   el.imagePrevBtn.disabled = state.imagePage <= 1;
@@ -1361,33 +1370,48 @@ function imagePageLimit() {
 }
 
 function imageGridColumns() {
-  const columns = getComputedStyle(el.imageList).gridTemplateColumns
-    .split(' ')
-    .filter((value) => value && value !== 'none').length;
-  if (columns > 0) return columns;
-  const width = el.imageList.clientWidth || 1200;
-  return Math.max(1, Math.floor(width / 256));
+  return Number(getComputedStyle(el.imageList).getPropertyValue('--columns')) || 1;
 }
 
-function renderImage(image) {
-  const requestedSteps = Number(image.requestedSteps || 0);
-  const routedSteps = Number(image.routedSteps || 0);
-  const stepText = requestedSteps && routedSteps
-    ? `步数 ${requestedSteps}${requestedSteps === routedSteps ? '' : ` → ${routedSteps}`}`
-    : '';
+function galleryRows(images) {
+  const columns = imageGridColumns();
+  const rows = [];
+  for (let i = 0; i < images.length; i += columns) {
+    const row = images.slice(i, i + columns);
+    // Proportional columns give mixed orientations the same height without cropping.
+    const ratios = row.map(({ width, height }) => width > 0 && height > 0 ? width / height : 1);
+    const tracks = columns === 1 ? '1fr' : Array.from({ length: columns }, (_, j) => (ratios[j] || 1) + 'fr').join(' ');
+    rows.push(`<div class="gallery-row" style="grid-template-columns:${tracks}">${row.map((image, j) => renderImage(image, ratios[j])).join('')}</div>`);
+  }
+  return rows.join('');
+}
+
+function imageSteps(image) {
+  const steps = Number(image.requestedSteps || image.routedSteps);
+  const actual = Number(image.routedSteps || steps);
+  return steps ? (steps === actual ? String(steps) : `${steps} → ${actual}`) : '—';
+}
+
+function imageSize(image) {
+  return image.width && image.height ? `${image.width} × ${image.height}` : '—';
+}
+
+function renderImage(image, ratio) {
+  const prompt = escapeHtml(image.prompt || image.id);
   return `<article class="image-card">
-    <button class="image-preview-trigger" type="button" data-image-id="${escapeHtml(image.id)}">
-      <img src="${escapeHtml(image.imageUrl)}" alt="缓存图片预览" loading="lazy" />
+    <button class="image-preview-trigger" style="aspect-ratio:${ratio}" type="button" data-image-id="${escapeHtml(image.id)}">
+      <img src="${escapeHtml(image.imageUrl)}" alt="缓存图片预览" loading="lazy" decoding="async" />
     </button>
     <div class="image-card-body">
-      <strong title="${escapeHtml(image.prompt || image.id)}">${escapeHtml(image.prompt || image.id)}</strong>
       <div class="image-meta-line">
-        <span>${escapeHtml(image.width)}x${escapeHtml(image.height)} · ${escapeHtml(imageModelVersion(image.model))}</span>
-        <span>${escapeHtml(stepText || image.model)}</span>
+        <b>${escapeHtml(imageModelVersion(image.model) || image.model)}</b>
+        <span>${escapeHtml(imageSize(image))}</span>
+        <span>${imageSteps(image)} 步</span>
       </div>
+      <strong title="${prompt}">${prompt}</strong>
       <div class="image-meta-line">
-        <span>${escapeHtml(image.token)}</span>
-        <span>${formatDate(image.createdAt)}</span>
+        <span title="${escapeHtml(image.token)}">${escapeHtml(image.token)}</span>
+        <time>${escapeHtml(formatDate(image.createdAt))}</time>
       </div>
     </div>
   </article>`;
@@ -1431,21 +1455,29 @@ function jobDurationText(job = {}) {
 function handleImagePreview(event) {
   const trigger = event.target.closest('.image-preview-trigger');
   if (!trigger) return;
-  const image = state.images.find((item) => item.id === trigger.dataset.imageId);
-  if (!image) return;
-  el.previewImage.src = image.imageUrl;
-  el.previewTitle.textContent = image.prompt || image.id;
-  el.previewInfo.textContent = `${image.width}x${image.height} · ${image.model} · ${formatDate(image.createdAt)}`;
-  el.imagePreview.classList.remove('hidden');
-  document.documentElement.classList.add('modal-open');
-  document.body.classList.add('modal-open');
+  const index = state.images.findIndex(item => item.id === trigger.dataset.imageId);
+  if (index < 0) return;
+  state.previewImages = state.images;
+  showCacheImage(index);
+  el.imagePreview.showModal();
 }
 
-function closeImagePreview() {
-  el.imagePreview.classList.add('hidden');
-  el.previewImage.removeAttribute('src');
-  document.documentElement.classList.remove('modal-open');
-  document.body.classList.remove('modal-open');
+function showCacheImage(index) {
+  const image = state.previewImages?.[index];
+  if (!image) return;
+  state.previewIndex = index;
+  el.previewImage.src = image.imageUrl;
+  el.previewTitle.textContent = image.prompt || image.id;
+  el.previewCount.textContent = `${index + 1} / ${state.previewImages.length}`;
+  el.galleryPrev.disabled = index === 0;
+  el.galleryNext.disabled = index === state.previewImages.length - 1;
+  const fields = [
+    ['尺寸', imageSize(image)], ['模型', image.model], ['步数', imageSteps(image)],
+    ['密钥', image.token], ['生成时间', formatDate(image.createdAt)]
+  ];
+  el.previewInfo.innerHTML = fields.map(([label, value]) =>
+    `<dt>${label}</dt><dd>${escapeHtml(value || '—')}</dd>`).join('');
+  el.previewInfo.parentElement.scrollTop = 0;
 }
 
 function filteredUsers(users) {

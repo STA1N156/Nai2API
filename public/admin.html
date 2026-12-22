@@ -8,7 +8,7 @@
     <title>Nai2API · 管理后台</title>
     <link rel="icon" href="/mark.svg" />
     <link rel="preload" href="/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/console.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/console.woff2?v=2" as="font" type="font/woff2" crossorigin />
     <link rel="modulepreload" href="/select-ui.js" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
@@ -46,6 +46,7 @@
           <h1 id="viewTitle">运行总览</h1>
           <div class="top-actions">
             <span id="lastUpdate"></span>
+            <button id="clearLogsBtn" class="danger" type="button">清空日志</button>
             <button id="refreshBtn" class="secondary hidden">刷新数据</button>
           </div>
         </div>
@@ -245,47 +246,40 @@
               <div id="errorLogList" class="data-list error-log-list"></div>
             </div>
           </section>
-          <div class="top-actions">
-            <button id="clearLogsBtn" class="danger" type="button">清空日志</button>
-          </div>
         </div>
 
         <div class="admin-view" data-page="images" hidden>
-          <section class="panel">
-            <div class="panel-title">
-              <div>
-                <h2>缓存图库</h2>
-                <span id="imageCountText">0 / 0</span>
-              </div>
-              <div class="button-row image-cache-actions">
-                <input id="imageSearch" class="search-input" placeholder="搜索提示词、模型或密钥" />
-                <select id="imageTier" class="inline-select" aria-label="缓存图片分辨率筛选">
-                  <option value="">全部</option>
-                  <option value="standard">普通</option>
-                  <option value="2K">2K</option>
-                  <option value="4K">4K</option>
-                </select>
-                <select id="imageModel" class="inline-select" aria-label="缓存图片模型版本筛选">
-                  <option value="">全部版本</option>
-                  <option value="nai-diffusion-4-5-full">V4.5</option>
-                  <option value="nai-diffusion-5-full">V5</option>
-                </select>
-                <select id="imageRows" class="inline-select" aria-label="缓存图片显示行数">
-                  <option value="3" selected>3 行</option>
-                  <option value="5">5 行</option>
-                  <option value="8">8 行</option>
-                </select>
-                <button id="refreshImagesBtn" class="secondary">刷新列表</button>
-                <button id="clearImagesBtn" class="danger">清理缓存</button>
-              </div>
-            </div>
-            <div id="imageList" class="image-cache-grid"></div>
-            <div class="pager">
-              <button id="imagePrevBtn" class="ghost" type="button">上一页</button>
-              <span id="imagePageText">第 1 / 1 页</span>
-              <button id="imageNextBtn" class="ghost" type="button">下一页</button>
-            </div>
-          </section>
+          <div class="image-cache-actions">
+            <label class="gallery-search">
+              <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg>
+              <input type="search" id="imageSearch" aria-label="搜索缓存图库" placeholder="搜索提示词、模型或密钥" />
+            </label>
+            <select id="imageTier" class="inline-select" aria-label="缓存图片分辨率筛选">
+              <option value="">全部尺寸</option>
+              <option value="standard">普通</option>
+              <option value="2K">2K</option>
+              <option value="4K">4K</option>
+            </select>
+            <select id="imageModel" class="inline-select" aria-label="缓存图片模型版本筛选">
+              <option value="">全部版本</option>
+              <option value="nai-diffusion-4-5-full">V4.5</option>
+              <option value="nai-diffusion-5-full">V5</option>
+            </select>
+            <select id="imageRows" class="inline-select" aria-label="缓存图片显示行数">
+              <option value="3" selected>3 行</option>
+              <option value="5">5 行</option>
+              <option value="8">8 行</option>
+            </select>
+            <button id="refreshImagesBtn" class="secondary">刷新列表</button>
+            <button id="clearImagesBtn" class="danger">清理缓存</button>
+          </div>
+          <span id="imageCountText" role="status"></span>
+          <div id="imageList" class="image-cache-grid"></div>
+          <div class="pager">
+            <button id="imagePrevBtn" class="ghost" type="button">上一页</button>
+            <span id="imagePageText">第 1 / 1 页</span>
+            <button id="imageNextBtn" class="ghost" type="button">下一页</button>
+          </div>
         </div>
 
         <div class="admin-view admin-grid" data-page="settings" hidden>
@@ -356,16 +350,23 @@
       </section>
     </main>
 
-    <div id="imagePreview" class="image-preview hidden" role="dialog" aria-modal="true">
-      <button id="closeImagePreviewBtn" class="preview-close" aria-label="关闭预览">×</button>
-      <div class="preview-stage">
+    <dialog id="imagePreview" class="gallery-preview" aria-label="缓存图片预览">
+      <div class="gallery-canvas">
         <img id="previewImage" alt="缓存图片预览" />
-        <div class="preview-meta">
-          <strong id="previewTitle"></strong>
-          <span id="previewInfo"></span>
-        </div>
       </div>
-    </div>
+      <div class="gallery-controls">
+        <button id="galleryPrev" type="button" aria-label="上一张">‹</button>
+        <span id="previewCount" aria-live="polite"></span>
+        <button id="galleryNext" type="button" aria-label="下一张">›</button>
+        <button id="closeImagePreviewBtn" type="button" aria-label="关闭预览" autofocus>×</button>
+      </div>
+      <section class="gallery-details">
+        <h2>图片详情</h2>
+        <dl id="previewInfo"></dl>
+        <h3>画面描述</h3>
+        <p id="previewTitle"></p>
+      </section>
+    </dialog>
 
     <div id="toast" class="toast" role="status"></div>
     <script src="/admin.js" type="module"></script>
