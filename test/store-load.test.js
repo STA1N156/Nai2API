@@ -91,6 +91,23 @@ test('queue progress increases only as earlier work finishes and reaches N/N onl
   assert.deepEqual(store.jobQueueProgress(newest), { progress: 3, total: 3 });
 });
 
+test('cached queue positions respect deadlines without another write', async (t) => {
+  const store = await temporaryStore(t);
+  const start = Date.now();
+  const createdAt = new Date(start).toISOString();
+  const jobs = [
+    { id: 'waiting', status: 'queued', createdAt, queueTotal: 3 },
+    { id: 'other', status: 'queued', createdAt },
+    { id: 'expires', status: 'running', createdAt, deadlineAt: new Date(start + 1000).toISOString() }
+  ];
+  await store.update(db => { db.jobs = jobs; }, { collections: ['jobs'] });
+  let now = start;
+  t.mock.method(Date, 'now', () => now);
+  assert.equal((await store.findJobContext('waiting')).queue.progress, 1);
+  now += 1000;
+  assert.equal((await store.findJobContext('waiting')).queue.progress, 2);
+});
+
 test('generation writes do not invalidate the 30-second statistics cache', async (t) => {
   const store = await temporaryStore(t);
   let requests = 0;

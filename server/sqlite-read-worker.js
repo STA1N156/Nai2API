@@ -23,7 +23,6 @@ parentPort.on('message', ({ id, type, payload = {} }) => {
 function readAdminStats({ now = Date.now(), days = 7 } = {}) {
   const oneMinuteAgo = new Date(now - 60_000).toISOString();
   const oneHourAgo = new Date(now - 60 * 60_000).toISOString();
-  const chartCutoff = new Date(now - days * 24 * 60 * 60_000).toISOString();
   const requestRow = sqlite.prepare(`
     SELECT COUNT(*) AS total
     FROM jobs INDEXED BY idx_jobs_created_stats
@@ -59,19 +58,6 @@ function readAdminStats({ now = Date.now(), days = 7 } = {}) {
       AND model LIKE 'nai-diffusion-%'
     GROUP BY modelVersion
   `).all({ since: oneHourAgo });
-  const usageRows = sqlite.prepare(`
-    SELECT
-      strftime('%Y-%m-%d', datetime(updated_at, '+8 hours')) AS date,
-      CAST(strftime('%H', datetime(updated_at, '+8 hours')) AS INTEGER) AS hour,
-      status,
-      SUM(CASE WHEN status = 'failed' OR cost >= 1 THEN 1 ELSE 0 END) AS count,
-      SUM(CASE WHEN status = 'done' THEN cost ELSE 0 END) AS credits
-    FROM jobs INDEXED BY idx_jobs_updated_stats
-    WHERE updated_at >= @cutoff
-      AND status IN ('done', 'failed')
-    GROUP BY date, hour, status
-  `).all({ cutoff: chartCutoff });
-
   const jobStats = { done: 0, failed: 0 };
   const accountStats = {};
   const speed = {
@@ -102,14 +88,16 @@ function readAdminStats({ now = Date.now(), days = 7 } = {}) {
   }
   for (const accountId of Object.keys(accountStats)) accountStats[accountId] = finalizeStats(accountStats[accountId]);
 
+  const previousUsage = usageCache?.result;
+  const usageHourlyDays = readUsageDays(now, days);
   return {
     requestStats1m: { total: Number(requestRow?.total || 0) },
     generationStats1m: { total: Number(generationRow?.total || 0) },
     jobStats1h: finalizeStats(jobStats),
     generationSpeed1h: speed,
     accountStats1h: accountStats,
-    usageHourlyDays: buildUsageDays(usageRows, now, days),
-    statsRowsRead: accountRows.length + speedRows.length + usageRows.length + 2
+    usageHourlyDays,
+    statsRowsRead: accountRows.length + speedRows.length + (usageHourlyDays === previousUsage ? 0 : days * 24) + 2
   };
 }
 
@@ -171,54 +159,46 @@ function parseRows(rows) {
   return values;
 }
 
-function buildUsageDays(rows, now, days) {
-  const offsetMs = 8 * 60 * 60_000;
-  const current = new Date(now + offsetMs);
-  const midnight = Date.UTC(current.getUTCFullYear(), current.getUTCMonth(), current.getUTCDate());
+// Seek each Beijing hour in the covering index instead of formatting and sorting every job.
+const hourlyTotals = sqlite.prepare(`
+  SELECT COUNT(*) FILTER (WHERE status = 'done' AND cost >= 1) AS done,
+         COUNT(*) FILTER (WHERE status = 'failed') AS failed,
+         COALESCE(SUM(cost) FILTER (WHERE status = 'done'), 0) AS credits
+  FROM jobs INDEXED BY idx_jobs_updated_stats
+  WHERE updated_at >= ? AND updated_at < ?
+`);
+
+// This worker is read-only. A commit from any writer changes data_version.
+let usageCache;
+const readUsageDays = sqlite.transaction((now, days) => {
+  const hourMs = 3600_000;
+  const dayMs = 24 * hourMs;
+  const midnight = Math.floor((now + 8 * hourMs) / dayMs) * dayMs;
+  const version = sqlite.pragma('data_version', { simple: true });
+  if (usageCache?.version === version && usageCache.midnight === midnight && usageCache.days === days) {
+    return usageCache.result;
+  }
   const result = Array.from({ length: days }, (_, index) => {
-    const date = new Date(midnight + (index - days + 1) * 24 * 60 * 60_000).toISOString().slice(0, 10);
-    return {
-      date,
-      label: date.slice(5),
-      done: 0,
-      failed: 0,
-      total: 0,
-      credits: 0,
-      successRate: 0,
-      hours: Array.from({ length: 24 }, (_, hour) => ({
-        hour,
-        label: `${String(hour).padStart(2, '0')}:00`,
-        done: 0,
-        failed: 0,
-        total: 0,
-        credits: 0,
-        successRate: 0
-      }))
-    };
-  });
-  const byDate = new Map(result.map((item) => [item.date, item]));
-  for (const row of rows) {
-    const day = byDate.get(row.date);
-    const hour = Number(row.hour || 0);
-    if (!day || !day.hours[hour]) continue;
-    const count = Number(row.count || 0);
-    const credits = Math.max(0, Number(row.credits || 0));
-    if (row.status === 'done') {
-      day.done += count;
+    const start = midnight + (index - days + 1) * dayMs;
+    const date = new Date(start).toISOString().slice(0, 10);
+    const day = { date, label: date.slice(5), done: 0, failed: 0, credits: 0 };
+    const utcStart = start - 8 * hourMs;
+    let from = new Date(utcStart).toISOString();
+    day.hours = Array.from({ length: 24 }, (_, hour) => {
+      const to = new Date(utcStart + (hour + 1) * hourMs).toISOString();
+      const row = hourlyTotals.get(from, to);
+      from = to;
+      const credits = Math.max(0, row.credits);
+      day.done += row.done;
+      day.failed += row.failed;
       day.credits += credits;
-      day.hours[hour].done += count;
-      day.hours[hour].credits += credits;
-    } else if (row.status === 'failed') {
-      day.failed += count;
-      day.hours[hour].failed += count;
-    }
-  }
-  for (const day of result) {
-    Object.assign(day, finalizeStats(day));
-    for (const hour of day.hours) Object.assign(hour, finalizeStats(hour));
-  }
+      return { hour, label: `${String(hour).padStart(2, '0')}:00`, ...finalizeStats(row), credits };
+    });
+    return Object.assign(day, finalizeStats(day));
+  });
+  usageCache = { version, midnight, days, result };
   return result;
-}
+});
 
 function finalizeStats(value) {
   const done = Number(value.done || 0);

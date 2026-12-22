@@ -21,7 +21,7 @@ const state = {
   previewDragged: false,
   previewLastX: 0,
   previewLastY: 0,
-  lastPreviewWheelAt: 0,
+  previewFrame: 0,
   convertingPrompt: false
 };
 
@@ -178,12 +178,11 @@ async function boot() {
   bindEvents();
   el.userToken.value = state.token;
   updateKeyMode();
+  if (state.token) loadMe().catch(() => {});
   await loadSettings();
   applyDefaults();
-  updateGenerateCostLabel();
   enhanceSelects();
   updateUrlOutputs();
-  if (state.token) await loadMe().catch(() => {});
 }
 
 function bindEvents() {
@@ -204,6 +203,9 @@ function bindEvents() {
     if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) el.parameterHelpDialog.close();
   });
   el.saveTokenBtn.addEventListener('click', saveToken);
+  el.userToken.addEventListener('keydown', event => {
+    if (event.key === 'Enter') saveToken();
+  });
   el.toggleMergeBtn.addEventListener('click', () => setMergePanelOpen(el.mergeFields.hidden));
   el.mergeTokenBtn.addEventListener('click', mergeTokenBalance);
   el.promptConvertBtn.addEventListener('click', openPromptConvert);
@@ -242,12 +244,6 @@ function bindEvents() {
     if (event.key === 'Escape' && !el.promptConvertModal.classList.contains('hidden')) closePromptConvert();
   });
 
-  [
-    el.promptInput,
-    el.samplerInput,
-    el.sizeInput,
-    el.negativeInput
-  ].forEach((input) => input.addEventListener('input', updateUrlOutputs));
   el.userToken.addEventListener('input', () => {
     if (el.userToken.value.trim() !== state.token) {
       state.userBalance = null;
@@ -269,19 +265,15 @@ function bindEvents() {
   el.modelInput.addEventListener('change', () => {
     populateSizeOptions();
     updateUrlOutputs();
-    updateGenerateCostLabel();
   });
-  el.sizeInput.addEventListener('change', () => {
-    updateGenerateCostLabel();
-  });
-  el.artistInput.addEventListener('input', () => {
-    syncArtistPresetSelection();
-    updateUrlOutputs();
-  });
+  el.sizeInput.addEventListener('change', updateUrlOutputs);
+  el.artistInput.addEventListener('input', syncArtistPresetSelection);
 }
 
 function updateParameterValue(input) {
   input.nextElementSibling.value = input.value;
+  const fraction = (input.value - input.min) / (input.max - input.min);
+  input.style?.setProperty('--fill', `${fraction * 100}%`);
 }
 
 function openPromptConvert() {
@@ -345,11 +337,17 @@ function populateArtistPresetOptions() {
 }
 
 function populateSizeOptions() {
-  const selectedValue = el.sizeInput.value;
-  el.sizeInput.innerHTML = sizeOptions
-    .map((option) => `<option value="${option.value}">${option.value}（${formatGenerationCost(generationCost(option.value))}）</option>`)
-    .join('');
-  if (sizeOptions.some((option) => option.value === selectedValue)) el.sizeInput.value = selectedValue;
+  const select = el.sizeInput;
+  const labels = sizeOptions.map(({ value }) => value + '（' + formatGenerationCost(generationCost(value)) + '）');
+  if (select.options?.length !== sizeOptions.length) {
+    const selected = select.value;
+    select.innerHTML = sizeOptions.map(({ value }, i) => `<option value="${value}">${labels[i]}</option>`).join('');
+    if (sizeOptions.some(option => option.value === selected)) select.value = selected;
+  } else {
+    labels.forEach((label, i) => {
+      if (select.options[i].textContent !== label) select.options[i].textContent = label;
+    });
+  }
   refreshSelect(el.sizeInput);
 }
 
@@ -404,8 +402,9 @@ async function saveToken() {
 async function loadMe() {
   if (!state.token) return;
   const token = state.token;
+  const request = state.balanceRequest = Symbol();
   const user = await api('/api/me', { token });
-  if (state.token !== token || el.userToken.value.trim() !== token) return;
+  if (state.balanceRequest !== request || state.token !== token || el.userToken.value.trim() !== token) return;
   state.officialAccount = user.authMode === 'official' ? user : null;
   state.userBalance = user.authMode === 'official' ? null : Number(user.balance);
   el.balanceText.textContent = user.authMode === 'official'
@@ -539,33 +538,20 @@ function updateUrlOutputs() {
   if (!state.generating) updateGenerateCostLabel();
 }
 
-async function directGenerate() {
-  if (state.generating) return;
-  setGenerateBusy(true);
-  updateUrlOutputs();
-  renderLoadingFrame();
-  const img = new Image();
-  img.alt = '生成图片';
-  img.onload = async () => {
-    await renderResultImage(img.src);
-    await loadMe().catch(() => {});
-    showToast('图片已生成');
-    setGenerateBusy(false);
-  };
-  img.onerror = () => {
-    renderFrameNotice('图片加载失败', true);
-    showToast('图片加载失败', true);
-    setGenerateBusy(false);
-  };
-  img.src = `${buildGenerateUrl()}&t=${Date.now()}`;
-}
-
 async function startJob() {
   if (state.generating) return;
   const currentToken = el.userToken.value.trim();
   if (!usesOfficialKey() && state.token === currentToken && Number.isFinite(state.userBalance) && state.userBalance < totalGenerationCost()) {
     showToast(`当前额度不足，需要 ${totalGenerationCost()} 点`, true);
     return;
+  }
+  if (!currentToken) {
+    el.userToken.focus();
+    showToast('请先连接密钥', true);
+    return;
+  }
+  if (window.matchMedia('(max-width: 940px)').matches) {
+    el.imageFrame.closest('.result-panel').scrollIntoView({ block: 'start' });
   }
   if (state.generationCount > 1) {
     await startBatchJobs(state.generationCount);
@@ -605,7 +591,7 @@ async function startBatchJobs(count) {
   el.imageFrame.classList.remove('loading');
   el.imageFrame.classList.add('result-ready', 'batch-ready');
   el.jobText.textContent = failed ? `${completed} 张完成 · ${failed} 张失败` : `${completed} 张已完成`;
-  await loadMe().catch(() => {});
+  loadMe().catch(() => {});
   setGenerateBusy(false);
   showToast(failed ? `${completed} 张生成成功，${failed} 张失败` : `${completed} 张图片已生成`, failed > 0);
 }
@@ -691,7 +677,7 @@ async function pollJob(id, token) {
     updateLoadingStatus(job);
     if (job.status === 'done') {
       await renderResultImage(job.imageUrl);
-      await loadMe().catch(() => {});
+      loadMe().catch(() => {});
       showToast('图片已生成');
       setGenerateBusy(false);
       return;
@@ -767,7 +753,7 @@ function updateBatchCard(index, status, progress) {
   if (progress !== undefined) {
     const previous = card.classList.contains('has-generation-preview') ? Number(progressBar?.getAttribute('aria-valuenow') || 0) : 0;
     const percent = Math.round(Math.max(previous, clampGenerationPercent(progress)));
-    if (bar) bar.style.width = `${percent}%`;
+    if (bar) bar.style.transform = `scaleX(${percent / 100})`;
     if (progressBar) progressBar.setAttribute('aria-valuenow', String(percent));
   }
 }
@@ -834,6 +820,7 @@ function syncArtistPresetSelection() {
   const current = el.artistInput.value;
   const found = Object.entries(artistPresets).find(([, preset]) => preset.value === current);
   el.artistPresetInput.value = found ? found[0] : 'custom';
+  refreshSelect(el.artistPresetInput);
   setArtistInputLocked(Boolean(found));
 }
 
@@ -857,7 +844,7 @@ function setGenerationStreamProgress(progress = null, isVisible = true) {
   const percent = Math.max(previous, clampGenerationPercent(progress?.percent));
   const bar = document.querySelector('#generationStreamBar');
   const roundedPercent = Math.round(isVisible ? percent : 0);
-  if (bar) bar.style.width = `${isVisible ? percent : 0}%`;
+  if (bar) bar.style.transform = `scaleX(${isVisible ? percent / 100 : 0})`;
   stream.setAttribute('aria-valuenow', String(roundedPercent));
 }
 
@@ -954,6 +941,9 @@ function showResultHistory(index) {
   state.resultHistoryIndex = Math.max(0, Math.min(state.resultHistory.length - 1, Number(index || 0)));
   state.previewOriginalUrl = state.resultHistory[state.resultHistoryIndex];
   el.resultPreviewImage.src = state.previewOriginalUrl;
+  if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    el.resultPreviewStage.animate([{ opacity: 0.45 }, { opacity: 1 }], { duration: 180, easing: 'ease-out' });
+  }
   setPreviewScale(1);
   updateResultHistoryNav();
 }
@@ -987,9 +977,6 @@ function toggleResultZoom(event) {
 function handlePreviewWheel(event) {
   if (isCoarsePointer() || el.resultPreview.classList.contains('hidden')) return;
   event.preventDefault();
-  const now = performance.now();
-  if (now - state.lastPreviewWheelAt < 22) return;
-  state.lastPreviewWheelAt = now;
   const delta = Math.max(-120, Math.min(120, event.deltaY));
   const nextScale = state.previewScale * Math.exp(-delta * 0.0012);
   setPreviewScale(nextScale);
@@ -1000,7 +987,6 @@ function setPreviewScale(value) {
   state.previewScale = scale;
   el.resultPreview.classList.toggle('zoomed', scale > 1.01);
   el.resultPreviewImage.classList.toggle('zoomed', scale > 1.01);
-  el.resultPreviewImage.style.setProperty('--preview-scale', String(scale));
   if (scale <= 1.01) {
     state.previewPanX = 0;
     state.previewPanY = 0;
@@ -1012,6 +998,7 @@ function startPreviewDrag(event) {
   if (state.previewScale <= 1.01 || isCoarsePointer()) return;
   event.preventDefault();
   state.previewDragging = true;
+  el.resultPreviewImage.classList.add('dragging');
   state.previewDragged = false;
   state.previewLastX = event.clientX;
   state.previewLastY = event.clientY;
@@ -1033,10 +1020,15 @@ function movePreviewDrag(event) {
 
 function stopPreviewDrag() {
   state.previewDragging = false;
+  el.resultPreviewImage.classList.remove('dragging');
 }
 
 function applyPreviewTransform() {
-  el.resultPreviewImage.style.transform = `translate(${state.previewPanX}px, ${state.previewPanY}px) scale(${state.previewScale})`;
+  if (state.previewFrame) return;
+  state.previewFrame = requestAnimationFrame(() => {
+    state.previewFrame = 0;
+    el.resultPreviewImage.style.transform = `translate3d(${state.previewPanX}px, ${state.previewPanY}px, 0) scale(${state.previewScale})`;
+  });
 }
 
 function isCoarsePointer() {
@@ -1048,12 +1040,13 @@ function closeResultPreview() {
   el.resultPreview.classList.remove('zoomed');
   el.resultPreview.setAttribute('aria-hidden', 'true');
   el.resultPreviewImage.classList.remove('zoomed');
-  el.resultPreviewImage.style.removeProperty('--preview-scale');
+  cancelAnimationFrame(state.previewFrame);
+  state.previewFrame = 0;
+  stopPreviewDrag();
   el.resultPreviewImage.style.removeProperty('transform');
   state.previewScale = 1;
   state.previewPanX = 0;
   state.previewPanY = 0;
-  state.previewDragging = false;
   state.previewDragged = false;
   el.resultPreviewImage.removeAttribute('src');
   updateResultHistoryNav();
@@ -1146,7 +1139,8 @@ function clearLivePreview(target) {
 window.addEventListener('pagehide', stopPreviewFeed);
 
 function updateGenerateCostLabel() {
-  el.directGenerateBtn.textContent = `生成图片（${formatGenerationCost(totalGenerationCost())}）`;
+  const label = `生成图片（${formatGenerationCost(totalGenerationCost())}）`;
+  if (el.directGenerateBtn.textContent !== label) el.directGenerateBtn.textContent = label;
 }
 
 function formatGenerationCost(cost) {

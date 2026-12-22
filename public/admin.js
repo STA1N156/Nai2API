@@ -1,6 +1,9 @@
 import { enhanceSelects, refreshSelect } from './select-ui.js';
 
+const numberFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
 const state = {
+  view: 'overview',
+  imageRequestSequence: 0,
   adminToken: localStorage.getItem('nai.adminToken') || '',
   selectedUsers: new Set(),
   selectedAccounts: new Set(),
@@ -36,7 +39,7 @@ const accountQuotaTimeoutMs = 15_000;
 const adminAutoRefreshIntervalMs = 5 * 60 * 1000;
 
 const ids = [
-  'loginPanel',
+  'loginPanel', 'viewTitle', 'lastUpdate', 'recentJobs', 'accountTotal', 'cacheLimit',
   'dashboard',
   'adminToken',
   'enterAdminBtn',
@@ -150,7 +153,37 @@ async function bootAdmin() {
   await enterAdmin({ silent: true });
 }
 
+function selectView(button) {
+  const view = button.dataset.view;
+  if (state.view === view) return;
+  state.view = view;
+  document.querySelector('[data-view][aria-current]')?.removeAttribute('aria-current');
+  button.setAttribute('aria-current', 'page');
+  document.querySelectorAll('[data-page]').forEach(page => { page.hidden = page.dataset.page !== view; });
+  el.viewTitle.textContent = { accounts: '账号管理', users: '密钥管理', images: '缓存图库', logs: '运行日志', settings: '系统设置' }[view] || button.textContent;
+  if (view === 'accounts') {
+    setCollapsiblePanel('accountMonitor', true);
+    renderAccounts();
+    syncSelectionControls();
+  } else if (view === 'users') {
+    setCollapsiblePanel('userMonitor', true);
+    refreshUsers();
+  } else if (view === 'images') {
+    refreshImages(false);
+  } else if (view === 'logs') {
+    setCollapsiblePanel('requestLog', true);
+    setCollapsiblePanel('errorLog', true);
+    renderJobs(state.summary.jobs);
+    renderErrorLogs(state.summary.errorLogs);
+  } else if (view === 'overview') {
+    renderUsageChart(state.summary.usageHourlyDays);
+  }
+}
+
 function bindEvents() {
+  document.querySelectorAll('[data-view]').forEach(button => {
+    button.addEventListener('click', () => selectView(button));
+  });
   el.enterAdminBtn.addEventListener('click', enterAdmin);
   el.refreshBtn.addEventListener('click', refreshAdmin);
   el.createUsersBtn.addEventListener('click', createUsers);
@@ -179,10 +212,17 @@ function bindEvents() {
   el.deleteAccountsBtn.addEventListener('click', deleteSelectedAccounts);
   el.refreshImagesBtn.addEventListener('click', refreshImages);
   el.clearLogsBtn.addEventListener('click', clearLogs);
-  el.accountMonitorToggle.addEventListener('click', toggleAccountMonitor);
-  el.userMonitorToggle.addEventListener('click', toggleUserMonitor);
-  el.requestLogToggle.addEventListener('click', toggleRequestLog);
-  el.errorLogToggle.addEventListener('click', toggleErrorLog);
+  for (const prefix of ['accountMonitor', 'userMonitor', 'requestLog', 'errorLog']) {
+    el[`${prefix}Toggle`].addEventListener('click', () => {
+      const open = el[`${prefix}Body`].hidden;
+      setCollapsiblePanel(prefix, open);
+      if (!open) return;
+      if (prefix === 'userMonitor') refreshUsers();
+      if (prefix === 'accountMonitor') renderAccounts();
+      if (prefix === 'requestLog') renderJobs(state.summary.jobs);
+      if (prefix === 'errorLog') renderErrorLogs(state.summary.errorLogs);
+    });
+  }
   el.usageDateSelect.addEventListener('change', () => {
     state.selectedUsageDate = el.usageDateSelect.value;
     renderUsageChart(state.summary?.usageHourlyDays || []);
@@ -219,7 +259,7 @@ function bindEvents() {
   el.accountList.addEventListener('click', handleAccountAction);
   el.imageList.addEventListener('click', handleImagePreview);
   window.addEventListener('resize', debounce(() => {
-    if (state.adminToken && !el.dashboard.classList.contains('hidden')) refreshImages(false);
+    if (state.view === 'images' && imagePageLimit() !== state.imagePageSize) refreshImages(false);
   }, 320));
   el.closeImagePreviewBtn.addEventListener('click', closeImagePreview);
   el.imagePreview.addEventListener('click', (event) => {
@@ -246,7 +286,6 @@ async function enterAdmin(options = {}) {
     try {
       await reloadDashboard({ fresh: true });
       setAuthenticated(true);
-      await refreshImages(false);
       if (!options.silent) showToast('已进入后台');
     } catch (error) {
       showToast(normalizeErrorMessage(error), true);
@@ -295,8 +334,9 @@ function setAuthenticated(isAuthenticated) {
 
 async function reloadDashboard(options = {}) {
   const summary = await loadSummary(options);
-  renderSummary(summary, { renderImages: false });
-  refreshUsers(false);
+  renderSummary(summary);
+  if (state.view === 'users' && state.userMonitorExpanded) await refreshUsers();
+  if (state.view === 'images') await refreshImages(false);
 }
 
 async function loadSummary({ fresh = false } = {}) {
@@ -367,7 +407,6 @@ async function saveSettings() {
     el.maxCacheImages.value = settings.maxCacheImages;
     const summary = await loadSummary();
     renderSummary(summary);
-    await refreshImages(false);
     showToast('设置已保存');
   } catch (error) {
     showToast(normalizeErrorMessage(error), true);
@@ -661,8 +700,7 @@ async function refreshSelectedAccountQuotas() {
       active += 1;
       state.refreshingAccounts.add(id);
       updateProgress();
-      renderAccounts();
-      syncSelectionControls();
+      refreshAccountRow(id);
       try {
         const result = await api('/api/admin/accounts/quota', {
           method: 'POST',
@@ -681,8 +719,7 @@ async function refreshSelectedAccountQuotas() {
         completed += 1;
         state.refreshingAccounts.delete(id);
         updateProgress();
-        renderAccounts();
-        syncSelectionControls();
+        refreshAccountRow(id);
       }
     });
     showToast(`点数、会员和 V5 额度已刷新：成功 ${ok} 个，失败 ${failed} 个`);
@@ -693,7 +730,6 @@ async function refreshSelectedAccountQuotas() {
     state.refreshingAccounts.clear();
     el.refreshAccountQuotaBtn.disabled = false;
     el.refreshAccountQuotaBtn.textContent = '刷新点数 / 会员 / V5额度';
-    renderAccounts();
     syncSelectionControls();
   }
 }
@@ -702,19 +738,18 @@ async function testAccount(accountId) {
   if (!accountId || state.testingAccounts.has(accountId)) return;
   try {
     state.testingAccounts.add(accountId);
-    renderAccounts();
+    refreshAccountRow(accountId);
     const result = await api(`/api/admin/accounts/${encodeURIComponent(accountId)}/test`, {
       method: 'POST',
       admin: true
     });
     replaceSummaryAccount(result.account);
-    renderAccounts();
     showToast(result.message || (result.ok ? '账号测试通过' : '账号测试失败'), !result.ok);
   } catch (error) {
     showToast(normalizeErrorMessage(error), true);
   } finally {
     state.testingAccounts.delete(accountId);
-    renderAccounts();
+    refreshAccountRow(accountId);
     syncSelectionControls();
   }
 }
@@ -770,6 +805,7 @@ async function resetAccountStatsByPackage(ids) {
 }
 
 async function refreshImages(withToast = true) {
+  const sequence = ++state.imageRequestSequence;
   try {
     const limit = imagePageLimit();
     const params = new URLSearchParams({
@@ -781,6 +817,7 @@ async function refreshImages(withToast = true) {
     if (el.imageTier.value) params.set('tier', el.imageTier.value);
     if (el.imageModel.value) params.set('model', el.imageModel.value);
     const data = await api(`/api/admin/images?${params.toString()}`, { admin: true });
+    if (sequence !== state.imageRequestSequence) return;
     const matched = data.matched ?? 0;
     const pageCount = Math.max(1, Math.ceil(matched / limit));
     if (state.imagePage > pageCount) {
@@ -837,15 +874,17 @@ async function clearLogs() {
   }
 }
 
-function renderSummary(summary, options = {}) {
+function renderSummary(summary) {
   const enabledAccounts = summary.accounts.filter((account) => account.enabled).length;
   const requestStats = requestStats1h(summary);
-  const jobPageCount = Math.max(1, Math.ceil(summary.jobs.length / jobPageSize));
-  if (state.jobPage > jobPageCount) state.jobPage = jobPageCount;
   el.metricGenerated1m.textContent = formatNumber(summary.generationStats1m?.total || 0);
   el.metricSpeed1h.textContent = formatGenerationSpeed(summary.generationSpeed1h);
   el.metricCredits.textContent = `${formatPercent(requestStats.successRate)}%`;
   el.metricAccounts.textContent = enabledAccounts;
+  el.accountTotal.textContent = `共 ${formatNumber(summary.accounts.length)} 个账号`;
+  el.recentJobs.textContent = `共 ${formatNumber(requestStats.total)} 次请求`;
+  el.cacheLimit.textContent = `上限 ${formatNumber(summary.settings?.maxCacheImages ?? 500)} 张`;
+  el.lastUpdate.textContent = '更新于 ' + new Date().toLocaleTimeString('zh-CN', { hour12: false });
   const imageTotal = summaryImageTotal(summary);
   if (imageTotal !== null) {
     el.metricImages.textContent = imageTotal;
@@ -854,53 +893,20 @@ function renderSummary(summary, options = {}) {
     el.metricImages.textContent = '统计中';
   }
   el.accountCount.textContent = `${summary.accounts.length} 个账号`;
-  el.maxCacheImages.value = summary.settings?.maxCacheImages ?? 500;
+  if (document.activeElement !== el.maxCacheImages) el.maxCacheImages.value = summary.settings?.maxCacheImages ?? 500;
   renderPromptApiConfig(summary.settings?.promptApi || {});
 
-  renderAccounts(summary.accounts);
-  renderUsageChart(summary.usageHourlyDays || []);
-  renderErrorLogs(summary.errorLogs || []);
-
-  renderUsers(summary.users);
-
-  renderJobs(summary.jobs);
-  if (options.renderImages === true) renderSummaryImages(summary);
-
+  if (state.view === 'overview') renderUsageChart(summary.usageHourlyDays);
+  if (state.view === 'accounts') renderAccounts(summary.accounts);
+  if (state.view === 'logs') {
+    renderErrorLogs(summary.errorLogs);
+    renderJobs(summary.jobs);
+  }
   syncSelectionControls();
 }
 
-function renderSummaryImages(summary) {
-  if (state.imagePage !== 1 || el.imageSearch.value.trim() || el.imageTier.value || el.imageModel.value) return;
-  const images = Array.isArray(summary.images) ? summary.images : [];
-  const total = summaryImageTotal(summary) ?? state.imageTotal ?? 0;
-  state.images = images;
-  state.imagePageSize = imagePageLimit();
-  state.imageMatched = total;
-  state.imageTotal = total;
-  renderImages({ images, total, matched: total, offset: 0 });
-}
-
-function toggleAccountMonitor() {
-  state.accountMonitorExpanded = !state.accountMonitorExpanded;
-  setCollapsiblePanel('accountMonitor', state.accountMonitorExpanded);
-}
-
-function toggleUserMonitor() {
-  state.userMonitorExpanded = !state.userMonitorExpanded;
-  setCollapsiblePanel('userMonitor', state.userMonitorExpanded);
-}
-
-function toggleRequestLog() {
-  state.requestLogExpanded = !state.requestLogExpanded;
-  setCollapsiblePanel('requestLog', state.requestLogExpanded);
-}
-
-function toggleErrorLog() {
-  state.errorLogExpanded = !state.errorLogExpanded;
-  setCollapsiblePanel('errorLog', state.errorLogExpanded);
-}
-
 function setCollapsiblePanel(prefix, isExpanded) {
+  state[`${prefix}Expanded`] = isExpanded;
   const panel = el[`${prefix}Panel`];
   const body = el[`${prefix}Body`];
   const toggle = el[`${prefix}Toggle`];
@@ -1010,7 +1016,7 @@ function renderUsageChart(days) {
   const totalFailed = Number(selectedDay.failed || 0);
   const totalCredits = Number(selectedDay.credits || 0);
   const failureRate = totalRequests ? totalFailed / totalRequests : 0;
-  el.usageChartSummary.textContent = `北京时间，${selectedDay.date} 00:00-23:00 · ${formatNumber(totalRequests)} 次请求 · 失败率 ${formatPercent(failureRate)}%`;
+  el.usageChartSummary.textContent = '北京时间 · 每小时统计';
   el.usageChart.innerHTML = `<div class="chart-stat-row">
     <span><b>${formatNumber(totalRequests)}</b> 当天请求</span>
     <span><b>${formatNumber(totalCredits)}</b> 当天点数消耗</span>
@@ -1022,156 +1028,53 @@ function renderUsageChart(days) {
 }
 
 function renderSelectedUsageChart(day) {
-  const hours = normalizeChartHours(day?.hours);
-  const width = 1440;
-  const height = 340;
-  const pad = { top: 42, right: 38, bottom: 64, left: 66 };
-  const plotWidth = width - pad.left - pad.right;
-  const plotHeight = height - pad.top - pad.bottom;
-  const xFor = (hour) => pad.left + (plotWidth * Number(hour || 0)) / 23;
-  const horizontalGridLines = [0, 0.25, 0.5, 0.75, 1].map((ratio) => {
-    const y = pad.top + plotHeight - ratio * plotHeight;
-    return `<line x1="${pad.left}" y1="${y}" x2="${width - pad.right}" y2="${y}" class="chart-grid" />`;
-  }).join('');
-  const verticalGridLines = hours.map((hour) => {
-    const x = xFor(hour.hour);
-    return `<line x1="${x}" y1="${pad.top}" x2="${x}" y2="${pad.top + plotHeight}" class="chart-grid chart-grid-hour" />`;
-  }).join('');
-  const labels = hours.map((hour) => {
-    const x = xFor(hour.hour);
-    const label = `${String(hour.hour).padStart(2, '0')}:00`;
-    return `<text x="${x}" y="${height - 24}" class="chart-label" text-anchor="middle">${label}</text>`;
-  }).join('');
-  const base = {
-    width,
-    height,
-    pad,
-    plotHeight,
-    xFor,
-    horizontalGridLines,
-    verticalGridLines,
-    labels
-  };
-
-  return `<div class="usage-chart-stack">
-    ${renderHourlyRequestChart(day, hours, base)}
-    ${renderHourlyFailureRateChart(day, hours, base)}
-  </div>`;
+  const hours = normalizeChartHours(day.hours);
+  return '<div class="usage-chart-stack">' + hourlyChart(hours, false) + hourlyChart(hours, true) + '</div>';
 }
 
-function renderHourlyRequestChart(day, hours, base) {
-  const { width, height, pad, plotHeight, xFor, horizontalGridLines, verticalGridLines, labels } = base;
-  const maxTotal = Math.max(1, ...hours.map((hour) => Number(hour.total || 0)));
-  const countY = (value) => pad.top + plotHeight - (Number(value || 0) / maxTotal) * plotHeight;
-  const countPoints = hours.map((hour) => `${xFor(hour.hour)},${countY(hour.total)}`).join(' ');
-  const peak = Math.max(0, ...hours.map((hour) => Number(hour.total || 0)));
-  const points = hours.map((hour) => {
-    const x = xFor(hour.hour);
-    const hasRequests = Number(hour.total || 0) > 0;
-    const failed = Number(hour.failed || 0);
-    const tooltipWidth = 186;
-    const tooltipHeight = 66;
-    const tooltipX = Math.max(pad.left + 4, Math.min(width - pad.right - tooltipWidth - 4, x - tooltipWidth / 2));
-    const topPointY = countY(hour.total);
-    const tooltipY = Math.max(8, topPointY - tooltipHeight - 12);
-    const failureRateText = hasRequests ? `${formatPercent(hourFailureRate(hour))}%` : '无请求';
-    return `<g class="chart-hour-point">
-      <circle cx="${x}" cy="${countY(hour.total)}" r="4.8" class="chart-point chart-point-count"></circle>
-      <circle cx="${x}" cy="${countY(hour.total)}" r="13" class="chart-hit-point"></circle>
-      <g class="chart-node-tooltip" transform="translate(${tooltipX} ${tooltipY})">
-        <rect width="${tooltipWidth}" height="${tooltipHeight}" rx="12"></rect>
-        <text x="12" y="22">
-          <tspan class="chart-tooltip-title">${escapeHtml(day.date)} ${escapeHtml(hour.label)}</tspan>
-          <tspan x="12" dy="18">请求 ${formatNumber(hour.total || 0)} 次 · 失败率 ${failureRateText}</tspan>
-          <tspan x="12" dy="18">成功 ${formatNumber(hour.done || 0)} 次 · 失败 ${formatNumber(failed)} 次</tspan>
-        </text>
-      </g>
-    </g>`;
+function hourlyChart(hours, failure) {
+  const value = failure ? hour => hourFailureRate(hour) * 100 : hour => hour.total;
+  const title = failure ? '每小时失败率' : '每小时请求次数';
+  const peak = Math.max(...hours.map(value));
+  const ceiling = failure ? Math.max(5, Math.ceil(peak / 5) * 5) : Math.max(4, Math.ceil(peak / 4) * 4);
+  const valid = hour => !failure || hour.total > 0;
+  const x = hour => 64 + hour.hour * 46;
+  const y = hour => 166 - 144 * value(hour) / ceiling;
+  const id = failure ? 'failure' : 'requests';
+  const grid = [0, 1, 2, 3, 4].map(i => {
+    const tick = ceiling * i / 4;
+    const label = failure ? tick + '%' : formatNumber(tick);
+    return `<path class="chart-grid" d="M52 ${166 - i * 36}H1134"/><text x="42" y="${170 - i * 36}" text-anchor="end">${label}</text>`;
   }).join('');
-
-  return `<article class="usage-chart-block">
-    <div class="usage-chart-heading">
-      <strong>每小时请求次数</strong>
-      <span>峰值 ${formatNumber(peak)} 次</span>
-    </div>
-    <div class="usage-chart-scroll">
-  <svg class="single-hourly-chart" viewBox="0 0 ${width} ${height}" role="img">
-    <rect x="0" y="0" width="${width}" height="${height}" rx="12" class="chart-bg"></rect>
-    ${horizontalGridLines}
-    ${verticalGridLines}
-    <line x1="${pad.left}" y1="${pad.top + plotHeight}" x2="${width - pad.right}" y2="${pad.top + plotHeight}" class="chart-axis" />
-    <text x="${pad.left}" y="24" class="chart-axis-label">请求次数</text>
-    <text x="${pad.left - 10}" y="${countY(maxTotal)}" class="chart-tick" text-anchor="end">${formatNumber(maxTotal)}</text>
-    <text x="${pad.left - 10}" y="${countY(0)}" class="chart-tick" text-anchor="end">0</text>
-    <polyline points="${countPoints}" class="chart-line chart-line-count"></polyline>
-    ${labels}
-    ${points}
-  </svg>
-    </div>
-  </article>`;
-}
-
-function renderHourlyFailureRateChart(day, hours, base) {
-  const { width, height, pad, plotHeight, xFor, horizontalGridLines, verticalGridLines, labels } = base;
-  const rateY = (value) => pad.top + plotHeight - Math.max(0, Math.min(1, Number(value || 0))) * plotHeight;
-  const validHours = hours.filter((hour) => Number(hour.total || 0) > 0);
-  const rateSegments = [];
-  let currentRateSegment = [];
-  hours.forEach((hour) => {
-    if (Number(hour.total || 0) > 0) {
-      currentRateSegment.push(`${xFor(hour.hour)},${rateY(hourFailureRate(hour))}`);
-      return;
-    }
-    if (currentRateSegment.length > 1) rateSegments.push(currentRateSegment);
-    currentRateSegment = [];
-  });
-  if (currentRateSegment.length > 1) rateSegments.push(currentRateSegment);
-  const rateLines = rateSegments.map((segment) => (
-    `<polyline points="${segment.join(' ')}" class="chart-line chart-line-failure"></polyline>`
-  )).join('');
-  const worstRate = validHours.length ? Math.max(...validHours.map((hour) => hourFailureRate(hour))) : 0;
-  const points = validHours.map((hour) => {
-    const x = xFor(hour.hour);
-    const failed = Number(hour.failed || 0);
-    const y = rateY(hourFailureRate(hour));
-    const tooltipWidth = 186;
-    const tooltipHeight = 66;
-    const tooltipX = Math.max(pad.left + 4, Math.min(width - pad.right - tooltipWidth - 4, x - tooltipWidth / 2));
-    const tooltipY = Math.max(8, y - tooltipHeight - 12);
-    return `<g class="chart-hour-point">
-      <circle cx="${x}" cy="${y}" r="4.8" class="chart-point chart-point-failure"></circle>
-      <circle cx="${x}" cy="${y}" r="13" class="chart-hit-point"></circle>
-      <g class="chart-node-tooltip" transform="translate(${tooltipX} ${tooltipY})">
-        <rect width="${tooltipWidth}" height="${tooltipHeight}" rx="12"></rect>
-        <text x="12" y="22">
-          <tspan class="chart-tooltip-title">${escapeHtml(day.date)} ${escapeHtml(hour.label)}</tspan>
-          <tspan x="12" dy="18">失败率 ${formatPercent(hourFailureRate(hour))}% · 请求 ${formatNumber(hour.total || 0)} 次</tspan>
-          <tspan x="12" dy="18">成功 ${formatNumber(hour.done || 0)} 次 · 失败 ${formatNumber(failed)} 次</tspan>
-        </text>
-      </g>
-    </g>`;
+  // Leave gaps in the rate curve for hours without requests.
+  const line = hours.map((hour, i) => valid(hour)
+    ? `${i && valid(hours[i - 1]) ? 'L' : 'M'}${x(hour)} ${y(hour)}` : '').join('');
+  const points = hours.map(hour => {
+    const px = x(hour);
+    const label = escapeHtml(hour.label);
+    const tick = `<text x="${px}" y="194" text-anchor="middle">${label}</text>`;
+    if (!valid(hour)) return tick;
+    const py = y(hour);
+    const rate = hour.total ? formatPercent(hourFailureRate(hour)) + '%' : '无请求';
+    const detail = `${label} · ${formatNumber(hour.total)} 次 · 失败率 ${rate}`;
+    const count = `成功 ${formatNumber(hour.done)} 次 · 失败 ${formatNumber(hour.failed)} 次`;
+    return `${tick}<g class="chart-hour-point" tabindex="0" aria-label="${detail}，${count}">
+      <circle cx="${px}" cy="${py}" r="4"/>
+      <rect x="${px-22}" y="6" width="44" height="170" fill="transparent"/>
+      <g class="chart-tip" transform="translate(${Math.min(900, Math.max(50, px-117))} ${py < 80 ? py + 10 : py - 66})">
+        <rect width="234" height="56" rx="9"/><text x="12" y="22">${detail}</text><text x="12" y="42">${count}</text>
+      </g></g>`;
   }).join('');
-
-  return `<article class="usage-chart-block">
-    <div class="usage-chart-heading">
-      <strong>每小时失败率</strong>
-      <span>${validHours.length ? `最高 ${formatPercent(worstRate)}%` : '暂无有请求的小时'}</span>
-    </div>
+  const peakLabel = failure ? '最高 ' + peak.toFixed(2) + '%' : '峰值 ' + formatNumber(peak) + ' 次';
+  return `<article class="usage-chart-block ${id}">
+    <div class="usage-chart-heading"><strong>${title}</strong><span>${line ? peakLabel : '暂无请求'}</span></div>
     <div class="usage-chart-scroll">
-  <svg class="single-hourly-chart" viewBox="0 0 ${width} ${height}" role="img">
-    <rect x="0" y="0" width="${width}" height="${height}" rx="12" class="chart-bg"></rect>
-    ${horizontalGridLines}
-    ${verticalGridLines}
-    <line x1="${pad.left}" y1="${pad.top + plotHeight}" x2="${width - pad.right}" y2="${pad.top + plotHeight}" class="chart-axis" />
-    <text x="${pad.left}" y="24" class="chart-axis-label">失败率</text>
-    <text x="${pad.left - 10}" y="${rateY(1)}" class="chart-tick" text-anchor="end">100%</text>
-    <text x="${pad.left - 10}" y="${rateY(0.5)}" class="chart-tick" text-anchor="end">50%</text>
-    <text x="${pad.left - 10}" y="${rateY(0)}" class="chart-tick" text-anchor="end">0%</text>
-    ${rateLines}
-    ${!validHours.length ? `<text x="${width / 2}" y="${pad.top + plotHeight / 2}" class="chart-empty-note" text-anchor="middle">暂无失败率数据</text>` : ''}
-    ${labels}
-    ${points}
-  </svg>
+      <svg class="single-hourly-chart" viewBox="0 0 1152 208" role="img" aria-label="${title}">
+        ${grid}
+        ${failure ? '' : `<defs><linearGradient id="area" x2="0" y2="1"><stop stop-color="currentColor" stop-opacity=".23"/><stop offset="1" stop-color="currentColor" stop-opacity=".015"/></linearGradient></defs>
+        <path d="${line}L1122 166H64Z" fill="url(#area)"/>`}
+        <path d="${line}" class="chart-line"/>${points}
+      </svg>
     </div>
   </article>`;
 }
@@ -1199,6 +1102,7 @@ function hourFailureRate(hour) {
 function renderErrorLogs(logs) {
   const list = Array.isArray(logs) ? logs : [];
   el.errorLogCount.textContent = list.length ? `最近 7 天账号真实错误 · ${list.length} 条` : '最近 7 天没有账号真实错误';
+  if (!state.errorLogExpanded) return;
   el.errorLogList.innerHTML = list.length
     ? list.map(renderErrorLog).join('')
     : '<div class="empty small">最近 7 天没有账号真实错误</div>';
@@ -1243,6 +1147,7 @@ function renderJobs(jobs) {
   el.jobCountText.textContent = logJobs.length
     ? `${start + 1}-${start + pageJobs.length} / ${logJobs.length} 条失败`
     : '0 条失败';
+  if (!state.requestLogExpanded) return;
   el.jobList.innerHTML = pageJobs.length
     ? pageJobs.map(renderJob).join('')
     : '<div class="empty small">暂无失败请求</div>';
@@ -1256,10 +1161,11 @@ function requestLogJobs(jobs = []) {
 }
 
 function renderUsers(users) {
-  const visible = visibleUsers(users);
   el.userCountText.textContent = el.userSearch.value.trim()
     ? `${state.userMatched} / ${state.userTotal} 个密钥`
     : `${state.userTotal} 个密钥`;
+  if (!state.userMonitorExpanded || state.view !== 'users') return;
+  const visible = visibleUsers(users);
   el.userList.innerHTML = visible.length
     ? visible.map(renderUser).join('')
     : '<div class="empty small">没有匹配的密钥</div>';
@@ -1289,10 +1195,18 @@ function renderImages(data) {
 }
 
 function renderAccounts(accounts = state.summary?.accounts || []) {
+  if (!state.accountMonitorExpanded || state.view !== 'accounts') return;
   const sortedAccounts = sortAccountsByRouteDesc(accounts);
   el.accountList.innerHTML = sortedAccounts.length
     ? sortedAccounts.map(renderAccount).join('')
     : '<div class="empty small">暂无账号</div>';
+}
+
+function refreshAccountRow(id) {
+  if (state.view !== 'accounts' || !state.accountMonitorExpanded) return;
+  const row = el.accountList.querySelector(`.account-select[value="${CSS.escape(id)}"]`)?.closest('.account-row');
+  const account = state.summary.accounts.find(item => item.id === id);
+  if (row && account) row.outerHTML = renderAccount(account);
 }
 
 function sortAccountsByRouteDesc(accounts = []) {
@@ -1583,13 +1497,13 @@ function toggleAllUsers() {
   const users = visibleUsers(state.summary?.users || []);
   if (el.selectAllUsers.checked) users.forEach((user) => state.selectedUsers.add(user.id));
   else users.forEach((user) => state.selectedUsers.delete(user.id));
-  renderUsers(state.summary?.users || []);
+  el.userList.querySelectorAll('.user-select').forEach(box => { box.checked = el.selectAllUsers.checked; });
 }
 
 function toggleAllAccounts() {
   const accounts = state.summary?.accounts || [];
   state.selectedAccounts = el.selectAllAccounts.checked ? new Set(accounts.map((account) => account.id)) : new Set();
-  renderSummary(state.summary);
+  el.accountList.querySelectorAll('.account-select').forEach(box => { box.checked = el.selectAllAccounts.checked; });
 }
 
 function toggleSelection(set, value, checked) {
@@ -1609,10 +1523,13 @@ function pruneSelections() {
 }
 
 function syncSelectionControls() {
-  const shownUsers = visibleUsers(state.summary?.users || []);
-  const visibleAccounts = state.summary?.accounts || [];
-  el.selectAllUsers.checked = Boolean(shownUsers.length) && shownUsers.every((user) => state.selectedUsers.has(user.id));
-  el.selectAllAccounts.checked = Boolean(visibleAccounts.length) && visibleAccounts.every((account) => state.selectedAccounts.has(account.id));
+  if (state.view === 'users') {
+    const users = visibleUsers(state.summary?.users || []);
+    el.selectAllUsers.checked = users.length > 0 && users.every(user => state.selectedUsers.has(user.id));
+  } else if (state.view === 'accounts') {
+    const accounts = state.summary?.accounts || [];
+    el.selectAllAccounts.checked = accounts.length > 0 && accounts.every(account => state.selectedAccounts.has(account.id));
+  }
 }
 
 async function api(path, options = {}) {
@@ -1725,8 +1642,7 @@ function formatGenerationSpeed(stats = {}) {
 
 function formatNumber(value) {
   const number = Number(value);
-  if (!Number.isFinite(number)) return '-';
-  return number.toLocaleString('zh-CN', { maximumFractionDigits: 0 });
+  return Number.isFinite(number) ? numberFormat.format(number) : '-';
 }
 
 function accountTierText(account = {}) {

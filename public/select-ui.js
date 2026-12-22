@@ -37,7 +37,6 @@ export function enhanceSelects(root = document) {
 
     const api = { select, custom, button, label, menu };
     select.customSelectApi = api;
-    customSelectOptions(api);
     syncCustomSelect(api);
 
     button.addEventListener('click', () => toggleCustomSelect(api));
@@ -53,7 +52,7 @@ export function refreshSelect(select) {
   if (!api) return;
   api.button.disabled = api.select.disabled;
   api.custom.classList.toggle('is-disabled', api.select.disabled);
-  customSelectOptions(api);
+  if (activeSelect === api) customSelectOptions(api);
   syncCustomSelect(api);
 }
 
@@ -74,7 +73,9 @@ function customSelectOptions(api) {
 
 function syncCustomSelect(api) {
   const selected = api.select.selectedOptions[0] || api.select.options[0];
-  api.label.textContent = selected?.textContent || '';
+  const text = selected?.textContent || '';
+  if (api.label.textContent !== text) api.label.textContent = text;
+  if (activeSelect !== api) return;
   api.menu.querySelectorAll('.custom-select-option').forEach((item) => {
     const isSelected = item.dataset.value === api.select.value;
     item.classList.toggle('selected', isSelected);
@@ -101,6 +102,8 @@ function toggleCustomSelect(api) {
   }
   if (activeSelect) closeCustomSelect(activeSelect);
   activeSelect = api;
+  customSelectOptions(api);
+  syncCustomSelect(api);
   api.custom.classList.add('open');
   api.button.setAttribute('aria-expanded', 'true');
   api.menu.hidden = false;

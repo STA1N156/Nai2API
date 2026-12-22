@@ -4,188 +4,173 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Nai2API 图像生成工作台" />
-    <meta name="theme-color" content="#f2f0e9" />
+    <meta name="theme-color" content="#f6f7fc" />
     <title>Nai2API · 图像工作台</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="preload" href="/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/studio.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="modulepreload" href="/select-ui.js" />
+    <link rel="modulepreload" href="/generation-pricing.js" />
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <main class="user-shell">
-      <section class="panel token-panel" aria-labelledby="tokenTitle">
-        <div class="panel-title token-summary">
-          <div class="token-heading">
-            <span id="tokenStatusDot" class="status-dot" aria-hidden="true"></span>
-            <h1 id="tokenTitle">连接密钥</h1>
-          </div>
-          <div class="token-actions">
-            <span id="balanceText" aria-live="polite">尚未连接</span>
-            <a class="token-purchase" href="https://68n.cn/cYPn6" target="_blank" rel="noopener noreferrer">购买密钥 ↗</a>
-          </div>
+    <header class="site-header">
+      <div class="header-inner">
+        <a class="brand" href="/"><img src="/mark.svg" width="35" height="35" alt=""/>Nai2API</a>
+        <h1>图像工作台</h1>
+        <div class="token-actions">
+          <span id="tokenStatusDot" class="status-dot" aria-hidden="true"></span>
+          <span id="balanceText" aria-live="polite">尚未连接</span>
+          <a class="token-purchase" href="https://68n.cn/cYPn6" target="_blank" rel="noopener noreferrer">购买密钥 ↗</a>
         </div>
-        <label>
-          <span>当前密钥</span>
-          <input id="userToken" type="password" autocomplete="off" spellcheck="false" placeholder="STA1N密钥/NAI官方密钥" />
-        </label>
-        <button id="saveTokenBtn" class="secondary token-submit">加载密钥</button>
-
-        <div id="mergePanel" class="merge-panel">
-          <button id="toggleMergeBtn" class="wide merge-toggle" type="button" aria-expanded="false" aria-controls="mergeFields">
-            <span>融合另一个密钥的额度</span>
-            <span id="mergeToggleHint" class="merge-toggle-hint" aria-hidden="true"></span>
-          </button>
-          <div id="mergeFields" class="merge-fields" hidden>
-            <label>
-              <span>被融合的密钥</span>
-              <input id="mergeSourceToken" autocomplete="off" spellcheck="false" placeholder="STA1N-..." />
-            </label>
+      </div>
+    </header>
+    <main class="user-shell">
+      <div class="studio-controls">
+        <section class="panel token-panel" aria-labelledby="tokenTitle">
+          <div class="field-heading">
+            <h2 id="tokenTitle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 12a5 5 0 1 0-2-2L3 19v3h4l1-3h3l1-3 3-3 M17 7h.1"/></svg>连接密钥</h2>
+            <div id="mergePanel">
+              <button id="toggleMergeBtn" class="text-action" type="button" aria-expanded="false" aria-controls="mergeFields">融合额度<span id="mergeToggleHint" aria-hidden="true"></span></button>
+            </div>
+          </div>
+          <div class="key-entry">
+            <input id="userToken" type="password" aria-label="当前密钥" autocomplete="off" spellcheck="false" placeholder="STA1N密钥/NAI官方密钥" />
+            <button id="saveTokenBtn" class="secondary token-submit">加载密钥</button>
+          </div>
+          <div id="mergeFields" class="key-entry" hidden>
+            <input id="mergeSourceToken" type="password" aria-label="被融合的密钥" autocomplete="off" spellcheck="false" placeholder="输入要合并的 STA1N 密钥" />
             <button id="mergeTokenBtn" class="secondary">确认融合</button>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="panel composer-panel" aria-labelledby="composerTitle">
-        <div class="panel-title">
-          <div>
-            <span class="eyebrow">Create / 01</span>
-            <h2 id="composerTitle">描述画面</h2>
-          </div>
-        </div>
-
-        <div class="form-section prompt-section">
-          <div class="prompt-field-head">
-            <label for="promptInput">提示词</label>
-            <button id="promptConvertBtn" class="secondary prompt-convert-btn" type="button">中文转提示词</button>
-          </div>
-          <textarea id="promptInput" rows="7">1girl, solo, long silver hair drifting in the rain, luminous blue eyes, standing beneath a transparent umbrella on a quiet neon-lit street at night, wet pavement, colorful reflections, distant storefront glow, soft drifting mist, gentle wind, cinematic composition, moody atmosphere, deep blue and warm amber lighting, delicate rim light, volumetric rain, shallow depth of field, soft bokeh, subtle film grain, highly detailed background, delicate facial features, masterpiece, best quality</textarea>
-        </div>
-
-        <div class="form-section">
-          <div class="form-section-title">
-            <span>02</span>
-            <strong>生成参数</strong>
-          </div>
-          <div class="grid-three parameter-grid">
-            <label>
-              <span>模型</span>
-              <select id="modelInput">
-                <option value="nai-diffusion-4-5-full">V4.5 完整版</option>
-                <option value="nai-diffusion-5-full">V5 完整版</option>
-              </select>
-            </label>
-            <label>
-              <span>画幅与分辨率</span>
-              <select id="sizeInput">
-                <option>竖图</option>
-                <option>横图</option>
-                <option>方图</option>
-              </select>
-            </label>
-            <div class="parameter-field">
-              <div class="parameter-label">
-                <label for="stepsInput">迭代步数</label>
-                <button class="parameter-help-button" type="button" data-parameter-help="steps" aria-label="迭代步数说明" aria-haspopup="dialog">?</button>
-              </div>
-              <div class="parameter-range">
-                <input id="stepsInput" type="range" min="1" max="50" step="1" value="28" />
-                <output for="stepsInput" aria-hidden="true">28</output>
-              </div>
+        <section class="panel composer-panel" aria-labelledby="composerTitle">
+          <div class="form-section prompt-section">
+            <div class="field-heading">
+              <h2 id="composerTitle"><label for="promptInput"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4 M14 20h7"/></svg>画面描述</label></h2>
+              <button id="promptConvertBtn" class="text-action" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2.3 6.7L19 13l-6.7 2.3L10 22l-2.3-6.7L1 13l6.7-2.3zM19 1v6M16 4h6"/></svg>中文转提示词</button>
             </div>
+            <textarea id="promptInput" rows="6">1girl, solo, long silver hair drifting in the rain, luminous blue eyes, standing beneath a transparent umbrella on a quiet neon-lit street at night, wet pavement, colorful reflections, distant storefront glow, soft drifting mist, gentle wind, cinematic composition, moody atmosphere, deep blue and warm amber lighting, delicate rim light, volumetric rain, shallow depth of field, soft bokeh, subtle film grain, highly detailed background, delicate facial features, masterpiece, best quality</textarea>
           </div>
-          <details class="advanced-prompts">
-            <summary>高级设置</summary>
+
+          <div class="form-section">
+            <h2><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0"/></svg>生成参数</h2>
             <div class="grid-three parameter-grid">
-              <div class="parameter-field">
-                <div class="parameter-label">
-                  <label for="samplerInput">采样器</label>
-                  <button class="parameter-help-button" type="button" data-parameter-help="sampler" aria-label="采样器说明" aria-haspopup="dialog">?</button>
-                </div>
-                <select id="samplerInput">
-                  <option value="k_dpmpp_2m_sde">DPM++ 2M SDE</option>
-                  <option value="k_dpmpp_2m">DPM++ 2M</option>
-                  <option value="k_dpmpp_sde">DPM++ SDE</option>
-                  <option value="k_dpmpp_2s_ancestral">DPM++ 2S Ancestral</option>
-                  <option value="k_euler_ancestral">Euler Ancestral</option>
-                  <option value="k_euler">Euler</option>
+              <label>
+                <span>模型</span>
+                <select id="modelInput">
+                  <option value="nai-diffusion-4-5-full">V4.5 完整版</option>
+                  <option value="nai-diffusion-5-full">V5 完整版</option>
                 </select>
-              </div>
+              </label>
+              <label>
+                <span>画幅与分辨率</span>
+                <select id="sizeInput">
+                  <option>竖图</option>
+                  <option>横图</option>
+                  <option>方图</option>
+                </select>
+              </label>
               <div class="parameter-field">
                 <div class="parameter-label">
-                  <label for="scaleInput">提示词引导强度</label>
-                  <button class="parameter-help-button" type="button" data-parameter-help="scale" aria-label="提示词引导强度说明" aria-haspopup="dialog">?</button>
+                  <label for="stepsInput">迭代步数</label>
+                  <button class="parameter-help-button" type="button" data-parameter-help="steps" aria-label="迭代步数说明" aria-haspopup="dialog">?</button>
                 </div>
                 <div class="parameter-range">
-                  <input id="scaleInput" type="range" min="1" max="20" step="0.5" value="6" />
-                  <output for="scaleInput" aria-hidden="true">6</output>
-                </div>
-              </div>
-              <div class="parameter-field">
-                <div class="parameter-label">
-                  <label for="cfgInput">引导重缩放</label>
-                  <button class="parameter-help-button" type="button" data-parameter-help="cfg" aria-label="引导重缩放说明" aria-haspopup="dialog">?</button>
-                </div>
-                <div class="parameter-range">
-                  <input id="cfgInput" type="range" min="0" max="1" step="0.1" value="0" />
-                  <output for="cfgInput" aria-hidden="true">0</output>
+                  <input id="stepsInput" type="range" min="1" max="50" step="1" value="28" />
+                  <output for="stepsInput" aria-hidden="true">28</output>
                 </div>
               </div>
             </div>
-          </details>
-        </div>
-
-        <div class="form-section">
-          <div class="form-section-title">
-            <span>03</span>
-            <strong>风格控制</strong>
+            <details class="advanced-prompts">
+              <summary>高级设置</summary>
+              <div class="grid-three parameter-grid">
+                <div class="parameter-field">
+                  <div class="parameter-label">
+                    <label for="samplerInput">采样器</label>
+                    <button class="parameter-help-button" type="button" data-parameter-help="sampler" aria-label="采样器说明" aria-haspopup="dialog">?</button>
+                  </div>
+                  <select id="samplerInput">
+                    <option value="k_dpmpp_2m_sde">DPM++ 2M SDE</option>
+                    <option value="k_dpmpp_2m">DPM++ 2M</option>
+                    <option value="k_dpmpp_sde">DPM++ SDE</option>
+                    <option value="k_dpmpp_2s_ancestral">DPM++ 2S Ancestral</option>
+                    <option value="k_euler_ancestral">Euler Ancestral</option>
+                    <option value="k_euler">Euler</option>
+                  </select>
+                </div>
+                <div class="parameter-field">
+                  <div class="parameter-label">
+                    <label for="scaleInput">提示词引导强度</label>
+                    <button class="parameter-help-button" type="button" data-parameter-help="scale" aria-label="提示词引导强度说明" aria-haspopup="dialog">?</button>
+                  </div>
+                  <div class="parameter-range">
+                    <input id="scaleInput" type="range" min="1" max="20" step="0.5" value="6" />
+                    <output for="scaleInput" aria-hidden="true">6</output>
+                  </div>
+                </div>
+                <div class="parameter-field">
+                  <div class="parameter-label">
+                    <label for="cfgInput">引导重缩放</label>
+                    <button class="parameter-help-button" type="button" data-parameter-help="cfg" aria-label="引导重缩放说明" aria-haspopup="dialog">?</button>
+                  </div>
+                  <div class="parameter-range">
+                    <input id="cfgInput" type="range" min="0" max="1" step="0.1" value="0" />
+                    <output for="cfgInput" aria-hidden="true">0</output>
+                  </div>
+                </div>
+              </div>
+            </details>
           </div>
-          <label>
-            <span>Artist / 质量前缀</span>
-            <select id="artistPresetInput">
-              <option value="fresh">韩漫小清新风</option>
-              <option value="comicDoujin">漫画同人风</option>
-              <option value="2.5d">2.5D 唯美风</option>
-              <option value="lolita25d">2.5D 唯美风（萝）</option>
-              <option value="doujin">本子里番风</option>
-              <option value="galgame">GalGame 风</option>
-              <option value="custom">自定义</option>
-            </select>
-          </label>
-          <details class="advanced-prompts">
-            <summary>画师串与负面提示词</summary>
-            <label>
-              <span>画师串</span>
-              <textarea id="artistInput" rows="7"></textarea>
+
+          <div class="form-section">
+            <label class="style-preset">
+              <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>画面风格</span>
+              <select id="artistPresetInput">
+                <option value="fresh">韩漫小清新风</option>
+                <option value="comicDoujin">漫画同人风</option>
+                <option value="2.5d">2.5D 唯美风</option>
+                <option value="lolita25d">2.5D 唯美风（萝）</option>
+                <option value="doujin">本子里番风</option>
+                <option value="galgame">GalGame 风</option>
+                <option value="custom">自定义</option>
+              </select>
             </label>
-            <label>
-              <span>负面提示词</span>
-              <textarea id="negativeInput" rows="7"></textarea>
-            </label>
-          </details>
-        </div>
-      </section>
+            <details class="advanced-prompts">
+              <summary>画师串与负面提示词</summary>
+              <label>
+                <span>画师串</span>
+                <textarea id="artistInput" rows="7"></textarea>
+              </label>
+              <label>
+                <span>负面提示词</span>
+                <textarea id="negativeInput" rows="7"></textarea>
+              </label>
+            </details>
+          </div>
+          <div class="result-actions">
+            <div id="generationCountControl" class="generation-count-control" role="group" aria-label="生图数量">
+              <span>数量</span>
+              <button class="selected" type="button" data-generation-count="1" aria-pressed="true">1</button>
+              <button type="button" data-generation-count="2" aria-pressed="false">2</button>
+              <button type="button" data-generation-count="4" aria-pressed="false">4</button>
+            </div>
+            <button id="directGenerateBtn" class="primary">生成图片</button>
+          </div>
+        </section>
+      </div>
 
       <section class="panel result-panel" aria-labelledby="resultTitle">
-        <div class="panel-title result-heading">
-          <div class="result-title-main">
-            <span class="eyebrow">Output</span>
-            <div class="result-title-row">
-              <div>
-                <h2 id="resultTitle">生成预览</h2>
-                <span id="jobText"></span>
-              </div>
-              <div class="panel-actions result-actions">
-                <div id="generationCountControl" class="generation-count-control" role="group" aria-label="生图数量">
-                  <span>数量</span>
-                  <button class="selected" type="button" data-generation-count="1" aria-pressed="true">1</button>
-                  <button type="button" data-generation-count="2" aria-pressed="false">2</button>
-                  <button type="button" data-generation-count="4" aria-pressed="false">4</button>
-                </div>
-                <button id="copySnippetTopBtn" class="secondary">复制嵌入代码</button>
-                <button id="directGenerateBtn" class="primary">生成图片 <span aria-hidden="true">→</span></button>
-              </div>
-            </div>
-          </div>
+        <div class="field-heading">
+          <h2 id="resultTitle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zM3 17l5-5 4 4 4-4 5 5M16 8h.1"/></svg>生成预览<span id="jobText"></span></h2>
+          <button id="copySnippetTopBtn" class="secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>复制嵌入代码</button>
         </div>
-
-        <div id="imageFrame" class="image-frame"></div>
+        <div id="imageFrame" class="image-frame">
+          <figure class="sample">
+            <img src="/studio-sample.avif" alt="银发女子撑着透明伞站在雨夜的霓虹灯下" width="720" height="900" decoding="async" fetchpriority="low"/>
+            <figcaption>示例图</figcaption>
+          </figure>
+        </div>
       </section>
     </main>
 

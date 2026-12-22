@@ -449,7 +449,7 @@ export class JsonStore {
 
   async findJobContext(id) {
     await this.ensureLoaded();
-    const job = this.db.jobs.find((item) => item.id === id) || this.selectItemById('jobs', id);
+    const job = this.getJobIndex().byId.get(id) || this.selectItemById('jobs', id);
     if (!job) return null;
     const account = job.accountId
       ? this.db.accounts.find((item) => item.id === job.accountId) || null
@@ -619,7 +619,12 @@ export class JsonStore {
   async update(mutator, options = {}) {
     this.queue = this.queue.catch(() => {}).then(async () => {
       await this.ensureLoaded();
-      const result = await mutator(this.db);
+      let result;
+      try {
+        result = await mutator(this.db);
+      } finally {
+        this.jobIndex = null;
+      }
       const persistOptions = resolvePersistenceOptions(options, result, this.db);
       if (shouldPersistUpdate(result, persistOptions)) {
         const scope = persistenceScope(persistOptions);
@@ -709,9 +714,48 @@ export class JsonStore {
     return Number(statement.get()?.count || 0);
   }
 
+  getJobIndex() {
+    const { jobs } = this.db;
+    const now = Date.now();
+    if (this.jobIndex?.jobs === jobs && now < this.jobIndex.expiresAt) return this.jobIndex;
+
+    // Scheduler order is newest first. A deadline can change positions even without a write.
+    const byId = new Map();
+    const ahead = new Map();
+    let active = 0;
+    let expiresAt = Infinity;
+    const queuedMs = staleQueuedJobMs();
+    const runningMs = staleRunningJobMs();
+    for (let i = jobs.length - 1; i >= 0; i--) {
+      const job = jobs[i];
+      byId.set(job.id, job);
+      if (job.status !== 'queued' && job.status !== 'running') continue;
+      if (job.status === 'queued') ahead.set(job.id, active);
+      const deadline = Date.parse(job.deadlineAt);
+      let end = deadline > 0 ? deadline : Infinity;
+      if (job.status === 'running' || end === Infinity) {
+        const updated = Date.parse(job.updatedAt || job.createdAt);
+        if (updated > 0) end = Math.min(end, updated + (job.status === 'running' ? runningMs : queuedMs) + 1);
+      }
+      if (end <= now) continue;
+      active++;
+      expiresAt = Math.min(expiresAt, end);
+    }
+    this.jobIndex = { jobs, byId, ahead, active, expiresAt };
+    return this.jobIndex;
+  }
+
   jobQueueProgress(job) {
-    // Use the exact in-memory order used by the scheduler, including unflushed writes.
-    return jobQueueProgress(job, this.db.jobs);
+    if (job?.status === 'running') {
+      const total = Math.max(1, Number(job.queueTotal) || 1);
+      return { progress: total, total };
+    }
+    if (job?.status !== 'queued') return { progress: 0, total: 0 };
+    const index = this.getJobIndex();
+    const ahead = index.ahead.get(job.id) ?? index.active;
+    const total = Math.max(1, Number(job.queueTotal) || ahead + 1);
+    // Only a running job can claim the final position.
+    return { progress: Math.max(1, Math.min(total - 1, total - ahead)), total };
   }
 
   selectJobStatRows(clause = 'ORDER BY order_value DESC', params = {}) {
@@ -1917,49 +1961,6 @@ function imageResolutionTier(image) {
   if (width >= 1700 || height >= 1900) return '4K';
   if (width >= 1300 || height >= 1500) return '2K';
   return 'standard';
-}
-
-function jobQueueProgress(job, jobs) {
-  if (!job || !['queued', 'running'].includes(job.status)) return { progress: 0, total: 0 };
-  if (job.status === 'running') {
-    const total = Math.max(1, Number(job.queueTotal) || 1);
-    return { progress: total, total };
-  }
-  const now = Date.now();
-  let ahead = 0;
-  for (let index = jobs.length - 1; index >= 0; index--) {
-    const item = jobs[index];
-    if (item.id === job.id) break;
-    if (isQueueActiveJob(item, now)) ahead++;
-  }
-  const total = Math.max(1, Number(job.queueTotal) || ahead + 1);
-  // A free queue position is not a reserved account; only running may reach N/N.
-  return { progress: Math.max(1, Math.min(Math.max(1, total - 1), total - ahead)), total };
-}
-
-function isQueueActiveJob(job, now = Date.now()) {
-  if (!job || !['queued', 'running'].includes(job.status)) return false;
-  return !isStaleActiveJob(job, now);
-}
-
-function isStaleActiveJob(job, now = Date.now()) {
-  if (!job || !['queued', 'running'].includes(job.status)) return false;
-  if (isExpiredJob(job, now)) return true;
-  const updatedAt = Date.parse(job.updatedAt || job.createdAt || '');
-  if (!Number.isFinite(updatedAt) || updatedAt <= 0) return false;
-  if (job.status === 'running') return now - updatedAt > staleRunningJobMs();
-  if (job.status === 'queued' && !jobDeadlineTimestamp(job)) return now - updatedAt > staleQueuedJobMs();
-  return false;
-}
-
-function isExpiredJob(job, now = Date.now()) {
-  const deadline = jobDeadlineTimestamp(job);
-  return deadline > 0 && now >= deadline;
-}
-
-function jobDeadlineTimestamp(job = {}) {
-  const deadline = Date.parse(job.deadlineAt || '');
-  return Number.isFinite(deadline) && deadline > 0 ? deadline : 0;
 }
 
 function staleQueuedJobMs() {

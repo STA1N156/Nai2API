@@ -1,4 +1,5 @@
 import http from 'node:http';
+import { gzip, gzipSync } from 'node:zlib';
 import { JobPreviews } from './job-previews.js';
 import { isOfficialKey, officialKeyOwner, officialKeyError, OfficialKeyJobs } from './official-key-jobs.js';
 import { createReadStream } from 'node:fs';
@@ -198,9 +199,9 @@ async function route(req, res) {
 
   if (method === 'POST' && url.pathname === '/api/prompt/convert') {
     const body = await readJson(req);
-    const db = await store.readCollections(['settings', 'users']);
-    getUserOrThrow(db, String(body.token || tokenFrom(req, url) || '').trim());
-    const prompt = await convertChinesePrompt(db.settings.promptApi, body.prompt);
+    const user = await store.readUserByToken(String(body.token || tokenFrom(req, url) || '').trim());
+    if (!user || user.enabled === false) throw httpError(401, 'invalid token.');
+    const prompt = await convertChinesePrompt((await store.readSettings()).promptApi, body.prompt);
     sendJson(res, 200, { prompt });
     return;
   }
@@ -689,8 +690,8 @@ async function handleDirectGenerate(url, res) {
     });
     return;
   }
-  const db = await store.readCollections(['settings', 'users']);
-  const request = normalizeNovelAiRequest(rawParams, db.settings, { maxSteps: DIRECT_URL_MAX_STEPS });
+  const settings = await store.readSettings();
+  const request = normalizeNovelAiRequest(rawParams, settings, { maxSteps: DIRECT_URL_MAX_STEPS });
   const cacheKey = requestCacheKey(token, request, rawParams.seed);
   const nocache = rawParams.nocache === '1' || rawParams.nocache === 'true';
 
@@ -698,7 +699,7 @@ async function handleDirectGenerate(url, res) {
     const cached = await store.findImageByCacheKey(cacheKey);
     if (cached) {
       try {
-        await createDirectJob(token, request, cacheKey, {
+        const hit = await createDirectJob(token, request, cacheKey, {
           status: 'done',
           accountId: cached.accountId || '',
           imageId: cached.id,
@@ -706,7 +707,7 @@ async function handleDirectGenerate(url, res) {
         });
         await sendStoredImage(res, 200, cached, {
           'x-cache': 'hit',
-          'x-balance': String(getUserOrThrow(db, token).balance)
+          'x-balance': String(hit.balance)
         });
         return;
       } catch (error) {
@@ -2226,7 +2227,7 @@ async function createDirectJob(token, request, cacheKey, options = {}) {
         at: now
       });
     }
-    return job;
+    return options.status === 'done' ? { ...job, balance: user.balance } : job;
   }, {
     dirtyRows: dirtyResultJobRows
   });
@@ -3357,7 +3358,7 @@ function sanitizeMigrationData(payload) {
 function publicJob(job, db = null) {
   const queue = db?.queue || store.jobQueueProgress(job);
   const request = job.request || {};
-  const account = db?.account || (db && job.accountId ? db.accounts.find((item) => item.id === job.accountId) : null);
+  const account = db?.account || (db && job.accountId ? db.accounts?.find((item) => item.id === job.accountId) : null);
   return {
     id: job.id,
     source: job.source || 'web',
@@ -3937,6 +3938,25 @@ function collectValues(value) {
   return [String(value).trim()].filter(Boolean);
 }
 
+const staticFiles = new Map();
+
+function acceptsGzip(req) {
+  return /(?:^|,)\s*gzip\s*(?:,|$)/i.test(req.headers['accept-encoding'] || '');
+}
+
+async function staticFile(filePath) {
+  const { mtimeMs, size } = await stat(filePath);
+  const etag = 'W/"' + size + '-' + mtimeMs + '"';
+  let file = staticFiles.get(filePath);
+  if (file?.etag !== etag) {
+    const body = await readFile(filePath);
+    file = { body, etag, type: contentType(filePath) };
+    if (body.length > 1024 && /\.(css|js|html|svg)$/.test(filePath)) file.gzip = gzipSync(body);
+    staticFiles.set(filePath, file);
+  }
+  return file;
+}
+
 async function serveStatic(urlPath, res, options = {}) {
   const pathname = urlPath === '/'
     ? '/index.html'
@@ -3944,25 +3964,20 @@ async function serveStatic(urlPath, res, options = {}) {
       ? '/admin.html'
       : decodeURIComponent(urlPath);
   const filePath = path.resolve(publicDir, `.${pathname}`);
-  if (!filePath.startsWith(publicDir)) throw httpError(403, 'forbidden.');
-
-  try {
-    const content = await readFile(filePath);
-    res.writeHead(200, {
-      'content-type': contentType(filePath),
-      'cache-control': 'no-store',
-      'content-length': content.length
-    });
-    res.end(options.head ? undefined : content);
-  } catch {
-    const content = await readFile(path.join(publicDir, 'index.html'));
-    res.writeHead(200, {
-      'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'no-store',
-      'content-length': content.length
-    });
-    res.end(options.head ? undefined : content);
+  if (filePath !== publicDir && !filePath.startsWith(publicDir + path.sep)) throw httpError(403, 'forbidden.');
+  const file = await staticFile(filePath).catch(() => staticFile(path.join(publicDir, 'index.html')));
+  const cache = /^(font|image)\//.test(file.type) ? 'public, max-age=86400' : 'public, no-cache';
+  const headers = { 'cache-control': cache, etag: file.etag, vary: 'Accept-Encoding' };
+  if (res.req.headers['if-none-match'] === file.etag) {
+    res.writeHead(304, headers);
+    res.end();
+    return;
   }
+  const compressed = file.gzip && acceptsGzip(res.req);
+  const content = compressed ? file.gzip : file.body;
+  if (compressed) headers['content-encoding'] = 'gzip';
+  res.writeHead(200, { ...headers, 'content-type': file.type, 'content-length': content.length });
+  res.end(options.head ? undefined : content);
 }
 
 async function readJson(req) {
@@ -3980,12 +3995,22 @@ async function readJson(req) {
 
 function sendJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
-  res.writeHead(statusCode, {
+  const headers = {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
-    'content-length': Buffer.byteLength(body),
     ...corsHeaders()
-  });
+  };
+  if (body.length >= 4096 && acceptsGzip(res.req)) {
+    gzip(body, { level: 3 }, (error, compressed) => {
+      if (res.destroyed) return;
+      if (!error) headers['content-encoding'] = 'gzip';
+      const content = error ? body : compressed;
+      res.writeHead(statusCode, { ...headers, vary: 'Accept-Encoding', 'content-length': Buffer.byteLength(content) });
+      res.end(content);
+    });
+    return;
+  }
+  res.writeHead(statusCode, { ...headers, 'content-length': Buffer.byteLength(body) });
   res.end(body);
 }
 
@@ -4111,6 +4136,9 @@ function contentType(filePath) {
   if (filePath.endsWith('.html')) return 'text/html; charset=utf-8';
   if (filePath.endsWith('.css')) return 'text/css; charset=utf-8';
   if (filePath.endsWith('.js')) return 'text/javascript; charset=utf-8';
+  if (filePath.endsWith('.avif')) return 'image/avif';
+  if (filePath.endsWith('.woff2')) return 'font/woff2';
+  if (filePath.endsWith('.txt')) return 'text/plain; charset=utf-8';
   if (filePath.endsWith('.svg')) return 'image/svg+xml';
   return 'application/octet-stream';
 }
