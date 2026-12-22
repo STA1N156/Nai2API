@@ -8,9 +8,9 @@
     <title>Nai2API · 管理后台</title>
     <link rel="icon" href="/mark.svg" />
     <link rel="preload" href="/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/console.woff2?v=2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/console.woff2?v=3" as="font" type="font/woff2" crossorigin />
     <link rel="modulepreload" href="/select-ui.js" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/styles.css?v=20261222-3" />
   </head>
   <body>
     <main class="admin-shell">
@@ -351,16 +351,34 @@
     </main>
 
     <dialog id="imagePreview" class="gallery-preview" aria-label="缓存图片预览">
+      <header class="gallery-controls">
+        <strong id="previewCount" aria-live="polite"></strong>
+        <span id="previewSummary"></span>
+        <button id="previewZoom" type="button" aria-label="放大图片" aria-pressed="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6M7 10h6"/><path d="M10 7v6"/></svg>
+        </button>
+        <button id="previewToggle" type="button" aria-controls="previewDetails" aria-expanded="false">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16"/></svg>
+          详情
+        </button>
+        <button id="closeImagePreviewBtn" type="button" aria-label="关闭预览" autofocus>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5l14 14M19 5 5 19"/></svg>
+        </button>
+      </header>
       <div class="gallery-canvas">
-        <img id="previewImage" alt="缓存图片预览" />
+        <button id="galleryPrev" type="button" aria-label="上一张">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
+          <span>上一张</span>
+        </button>
+        <div id="galleryViewport">
+          <img id="previewImage" alt="缓存图片预览" draggable="false"/>
+        </div>
+        <button id="galleryNext" type="button" aria-label="下一张">
+          <span>下一张</span>
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
+        </button>
       </div>
-      <div class="gallery-controls">
-        <button id="galleryPrev" type="button" aria-label="上一张">‹</button>
-        <span id="previewCount" aria-live="polite"></span>
-        <button id="galleryNext" type="button" aria-label="下一张">›</button>
-        <button id="closeImagePreviewBtn" type="button" aria-label="关闭预览" autofocus>×</button>
-      </div>
-      <section class="gallery-details">
+      <section class="gallery-details" id="previewDetails" hidden>
         <h2>图片详情</h2>
         <dl id="previewInfo"></dl>
         <h3>画面描述</h3>
@@ -369,6 +387,6 @@
     </dialog>
 
     <div id="toast" class="toast" role="status"></div>
-    <script src="/admin.js" type="module"></script>
+    <script src="/admin.js?v=20261222-3" type="module"></script>
   </body>
 </html>

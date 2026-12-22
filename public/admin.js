@@ -133,7 +133,8 @@ const ids = [
   'previewImage',
   'previewTitle',
   'previewInfo',
-  'galleryPrev', 'galleryNext', 'previewCount',
+  'galleryPrev', 'galleryNext', 'previewCount', 'previewSummary',
+  'previewZoom', 'previewToggle', 'previewDetails', 'galleryViewport',
   'toast'
 ];
 const el = Object.fromEntries(ids.map((id) => [id, document.querySelector(`#${id}`)]));
@@ -156,7 +157,10 @@ async function bootAdmin() {
 
 function selectView(button) {
   const view = button.dataset.view;
-  if (state.view === view) return;
+  if (state.view === view) {
+    if (view === 'images' && !state.images.length) refreshImages(false);
+    return;
+  }
   state.view = view;
   el.clearLogsBtn.hidden = view !== 'overview' && view !== 'logs';
   document.querySelector('[data-view][aria-current]')?.removeAttribute('aria-current');
@@ -263,20 +267,7 @@ function bindEvents() {
   window.addEventListener('resize', debounce(() => {
     if (state.view === 'images' && imagePageLimit() !== state.imagePageSize) refreshImages(false);
   }, 320));
-  el.closeImagePreviewBtn.addEventListener('click', () => el.imagePreview.close());
-  el.imagePreview.addEventListener('click', event => {
-    if (event.target === el.imagePreview) el.imagePreview.close();
-  });
-  el.imagePreview.addEventListener('close', () => {
-    el.previewImage.removeAttribute('src');
-    state.previewImages = null;
-  });
-  el.galleryPrev.addEventListener('click', () => showCacheImage(state.previewIndex - 1));
-  el.galleryNext.addEventListener('click', () => showCacheImage(state.previewIndex + 1));
-  el.imagePreview.addEventListener('keydown', event => {
-    if (event.key === 'ArrowLeft') showCacheImage(state.previewIndex - 1);
-    if (event.key === 'ArrowRight') showCacheImage(state.previewIndex + 1);
-  });
+  bindGalleryPreview();
   el.adminToken.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') enterAdmin();
   });
@@ -815,6 +806,7 @@ async function resetAccountStatsByPackage(ids) {
 
 async function refreshImages(withToast = true) {
   const sequence = ++state.imageRequestSequence;
+  if (!state.images.length) el.imageCountText.textContent = '正在加载图片…';
   try {
     const limit = imagePageLimit();
     const params = new URLSearchParams({
@@ -840,6 +832,8 @@ async function refreshImages(withToast = true) {
     renderImages(data);
     if (withToast) showToast('缓存图片已刷新');
   } catch (error) {
+    if (sequence !== state.imageRequestSequence) return;
+    if (!state.images.length) el.imageCountText.textContent = '加载失败，请点击刷新列表';
     showToast(normalizeErrorMessage(error), true);
   }
 }
@@ -1184,16 +1178,12 @@ function renderUsers(users) {
 function renderImages(data) {
   const total = Number(data?.total ?? state.imageTotal ?? 0);
   const matched = Number(data?.matched ?? state.imageMatched ?? total);
-  const rows = selectedImageRows();
   const pageCount = Math.max(1, Math.ceil(matched / state.imagePageSize));
   const offset = data?.offset ?? (state.imagePage - 1) * state.imagePageSize;
   const start = matched ? offset + 1 : 0;
   const end = offset + state.images.length;
   const filterText = [el.imageTier.value, imageModelVersion(el.imageModel.value)].filter(Boolean).join(' · ');
-  el.imageCountText.textContent = el.imageSearch.value.trim() || el.imageTier.value || el.imageModel.value
-    ? `${start}-${end} / ${matched} · ${rows} 行`
-    : `${start}-${end} / ${total} · ${rows} 行`;
-  if (filterText) el.imageCountText.textContent += ` · ${filterText}`;
+  el.imageCountText.textContent = `${formatNumber(start)}–${formatNumber(end)} / ${formatNumber(matched)} 张${filterText ? ' · ' + filterText : ''}`;
   el.metricImages.textContent = Number.isFinite(total) ? total : '统计中';
   el.imageList.innerHTML = state.images.length
     ? galleryRows(state.images)
@@ -1398,23 +1388,24 @@ function imageSize(image) {
 
 function renderImage(image, ratio) {
   const prompt = escapeHtml(image.prompt || image.id);
-  return `<article class="image-card">
-    <button class="image-preview-trigger" style="aspect-ratio:${ratio}" type="button" data-image-id="${escapeHtml(image.id)}">
+  const date = escapeHtml(formatDate(image.createdAt));
+  return `<button class="image-card image-preview-trigger" type="button" data-image-id="${escapeHtml(image.id)}">
+    <span class="gallery-thumb" style="aspect-ratio:${ratio}">
       <img src="${escapeHtml(image.imageUrl)}" alt="缓存图片预览" loading="lazy" decoding="async" />
-    </button>
-    <div class="image-card-body">
-      <div class="image-meta-line">
+    </span>
+    <span class="image-card-body">
+      <span class="image-meta-line">
         <b>${escapeHtml(imageModelVersion(image.model) || image.model)}</b>
         <span>${escapeHtml(imageSize(image))}</span>
         <span>${imageSteps(image)} 步</span>
-      </div>
+      </span>
       <strong title="${prompt}">${prompt}</strong>
-      <div class="image-meta-line">
+      <span class="image-meta-line">
         <span title="${escapeHtml(image.token)}">${escapeHtml(image.token)}</span>
-        <time>${escapeHtml(formatDate(image.createdAt))}</time>
-      </div>
-    </div>
-  </article>`;
+        <time title="${date}">${date.replace(/^\d{4}\//, '').replace(/:\d{2}$/, '')}</time>
+      </span>
+    </span>
+  </button>`;
 }
 
 function imageModelVersion(model) {
@@ -1452,10 +1443,81 @@ function jobDurationText(job = {}) {
   return `耗时 ${formatDuration(ended - started)}`;
 }
 
+function bindGalleryPreview() {
+  const { imagePreview, galleryViewport, previewImage } = el;
+  el.closeImagePreviewBtn.addEventListener('click', () => imagePreview.close());
+  el.galleryPrev.addEventListener('click', () => showCacheImage(state.previewIndex - 1));
+  el.galleryNext.addEventListener('click', () => showCacheImage(state.previewIndex + 1));
+  el.previewToggle.addEventListener('click', () => showImageDetails(el.previewDetails.hidden));
+  el.previewZoom.addEventListener('click', () => zoomCacheImage(!galleryViewport.classList.contains('zoomed')));
+  imagePreview.addEventListener('keydown', event => {
+    if (event.key === 'ArrowLeft') showCacheImage(state.previewIndex - 1);
+    if (event.key === 'ArrowRight') showCacheImage(state.previewIndex + 1);
+  });
+  imagePreview.addEventListener('cancel', event => {
+    if (el.previewDetails.hidden) return;
+    event.preventDefault();
+    showImageDetails(false);
+  });
+  imagePreview.addEventListener('close', () => {
+    zoomCacheImage(false);
+    showImageDetails(false);
+    previewImage.removeAttribute('src');
+    state.previewImages = null;
+  });
+
+  // Swipes switch fitted images. At full size the browser handles touch panning.
+  let start, moved;
+  galleryViewport.addEventListener('pointerdown', event => {
+    start = event.isPrimary ? { x: event.clientX, y: event.clientY } : null;
+    moved = false;
+  });
+  galleryViewport.addEventListener('pointermove', event => {
+    if (!start || !event.buttons || event.pointerType !== 'mouse' || !galleryViewport.classList.contains('zoomed')) return;
+    moved = true;
+    galleryViewport.scrollBy(-event.movementX, -event.movementY);
+  });
+  galleryViewport.addEventListener('pointerup', event => {
+    if (!start || event.pointerType === 'mouse' || galleryViewport.classList.contains('zoomed')) return;
+    const dx = event.clientX - start.x;
+    if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(event.clientY - start.y)) return;
+    moved = true;
+    showCacheImage(state.previewIndex - Math.sign(dx));
+  });
+  galleryViewport.addEventListener('click', event => {
+    if (moved) return;
+    if (!el.previewDetails.hidden && window.matchMedia('(max-width: 820px)').matches) showImageDetails(false);
+    else if (event.target === previewImage) zoomCacheImage(!galleryViewport.classList.contains('zoomed'), event);
+    else imagePreview.close();
+  });
+}
+
+function showImageDetails(visible) {
+  el.previewDetails.hidden = !visible;
+  el.previewToggle.setAttribute('aria-expanded', String(visible));
+}
+
+function zoomCacheImage(zoomed, event) {
+  const { galleryViewport: viewport, previewImage: img } = el;
+  if (zoomed && !img.naturalWidth) return;
+  const x = event ? event.offsetX / img.width : 0.5;
+  const y = event ? event.offsetY / img.height : 0.5;
+  const width = zoomed ? Math.max(img.naturalWidth, img.width * 2) : 0;
+  viewport.classList.toggle('zoomed', zoomed);
+  el.previewZoom.setAttribute('aria-pressed', String(zoomed));
+  el.previewZoom.setAttribute('aria-label', zoomed ? '还原图片' : '放大图片');
+  if (!zoomed) {
+    img.style.removeProperty('width');
+    return;
+  }
+  img.style.width = width + 'px';
+  viewport.scrollTo(img.width * x - viewport.clientWidth / 2, img.height * y - viewport.clientHeight / 2);
+}
+
 function handleImagePreview(event) {
   const trigger = event.target.closest('.image-preview-trigger');
   if (!trigger) return;
-  const index = state.images.findIndex(item => item.id === trigger.dataset.imageId);
+  const index = state.images.findIndex(item => String(item.id) === trigger.dataset.imageId);
   if (index < 0) return;
   state.previewImages = state.images;
   showCacheImage(index);
@@ -1466,6 +1528,8 @@ function showCacheImage(index) {
   const image = state.previewImages?.[index];
   if (!image) return;
   state.previewIndex = index;
+  zoomCacheImage(false);
+  el.previewSummary.textContent = [imageModelVersion(image.model), imageSize(image)].filter(Boolean).join(' · ');
   el.previewImage.src = image.imageUrl;
   el.previewTitle.textContent = image.prompt || image.id;
   el.previewCount.textContent = `${index + 1} / ${state.previewImages.length}`;
@@ -1477,7 +1541,7 @@ function showCacheImage(index) {
   ];
   el.previewInfo.innerHTML = fields.map(([label, value]) =>
     `<dt>${label}</dt><dd>${escapeHtml(value || '—')}</dd>`).join('');
-  el.previewInfo.parentElement.scrollTop = 0;
+  el.previewDetails.scrollTop = 0;
 }
 
 function filteredUsers(users) {
