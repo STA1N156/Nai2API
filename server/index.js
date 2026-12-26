@@ -1221,8 +1221,9 @@ async function createCards(body) {
 }
 
 async function createUsers(body) {
-  const count = clamp(Number(body.count || 1), 1, 200);
-  const credits = clamp(Number(body.credits || 10), 1, 100000);
+  const count = Number(body.count ?? 1);
+  if (!Number.isInteger(count) || count < 1 || count > 500) throw httpError(400, '每次可生成 1 至 500 个密钥');
+  const credits = clamp(Number(body.credits ?? 1100), 1, 100000);
   const note = String(body.note || 'admin issued').slice(0, 120);
   const users = Array.from({ length: count }, () => ({
     id: createId('usr'),

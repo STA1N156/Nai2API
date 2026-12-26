@@ -55,6 +55,7 @@ const ids = [
   'generationCountControl',
   'copySnippetTopBtn',
   'imageFrame',
+  'frameSize',
   'jobText',
   'resultPreview',
   'closeResultPreviewBtn',
@@ -181,6 +182,8 @@ async function boot() {
   if (state.token) loadMe().catch(() => {});
   await loadSettings();
   applyDefaults();
+  if (!CSS.supports('field-sizing: content')) bindPromptSizing();
+  updateFrameSize();
   enhanceSelects();
   updateUrlOutputs();
 }
@@ -266,8 +269,32 @@ function bindEvents() {
     populateSizeOptions();
     updateUrlOutputs();
   });
-  el.sizeInput.addEventListener('change', updateUrlOutputs);
+  el.sizeInput.addEventListener('change', () => {
+    updateFrameSize();
+    updateUrlOutputs();
+  });
   el.artistInput.addEventListener('input', syncArtistPresetSelection);
+}
+
+function bindPromptSizing() {
+  const fields = [el.promptInput, el.artistInput, el.negativeInput];
+  const fit = field => {
+    if (!field.clientWidth) return;
+    field.style.height = 'auto';
+    field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+  };
+  const fitAll = () => fields.forEach(fit);
+  fields.forEach(field => field.addEventListener('input', () => fit(field)));
+  el.artistPresetInput.addEventListener('change', () => fit(el.artistInput));
+  el.artistInput.closest('details').addEventListener('toggle', fitAll);
+  window.addEventListener('resize', fitAll);
+  document.fonts.ready.then(fitAll);
+}
+
+function updateFrameSize() {
+  const { width, height } = sizeMap[el.sizeInput.value];
+  el.imageFrame.style.setProperty('--ratio', width / height);
+  el.frameSize.value = `${width} × ${height} px`;
 }
 
 function updateParameterValue(input) {
@@ -316,6 +343,7 @@ async function convertPrompt() {
       timeoutMs: 60000
     });
     el.promptInput.value = result.prompt;
+    el.promptInput.dispatchEvent(new Event('input'));
     updateUrlOutputs();
     state.convertingPrompt = false;
     closePromptConvert();
@@ -366,7 +394,8 @@ function applyDefaults() {
   el.samplerInput.value = state.settings.defaults?.sampler || 'k_dpmpp_2m_sde';
   el.stepsInput.value = normalizeSteps(state.settings.defaults?.steps || defaultSteps);
   populateSizeOptions();
-  el.sizeInput.value = state.settings.defaults?.size || '竖图';
+  const size = state.settings.defaults?.size;
+  el.sizeInput.value = size && Object.hasOwn(sizeMap, size) ? size : '竖图';
   el.scaleInput.value = state.settings.defaults?.scale || 6;
   el.cfgInput.value = state.settings.defaults?.cfg || 0;
   [el.stepsInput, el.scaleInput, el.cfgInput].forEach(updateParameterValue);

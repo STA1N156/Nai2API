@@ -4,24 +4,25 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Nai2API 图像生成工作台" />
-    <meta name="theme-color" content="#f6f7fc" />
+    <meta name="theme-color" content="#f6f5f0" />
     <title>Nai2API · 图像工作台</title>
-    <link rel="icon" href="/mark.svg" />
-    <link rel="preload" href="/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/mark.svg?v=2" />
+    <link rel="preload" href="/fonts/display.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/text.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/studio.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="modulepreload" href="/select-ui.js" />
     <link rel="modulepreload" href="/generation-pricing.js" />
-    <link rel="stylesheet" href="/styles.css?v=20261222-3" />
+    <link rel="stylesheet" href="/styles.css?v=20261226" />
   </head>
   <body>
     <header class="site-header">
       <div class="header-inner">
-        <a class="brand" href="/"><img src="/mark.svg" width="35" height="35" alt=""/>Nai2API</a>
+        <a class="brand" href="/"><img src="/mark.svg?v=2" width="35" height="35" alt=""/>Nai2API</a>
         <h1>图像工作台</h1>
         <div class="token-actions">
           <span id="tokenStatusDot" class="status-dot" aria-hidden="true"></span>
           <span id="balanceText" aria-live="polite">尚未连接</span>
-          <a class="token-purchase" href="https://68n.cn/cYPn6" target="_blank" rel="noopener noreferrer">购买密钥 ↗</a>
+          <a class="token-purchase" href="https://www.qianxun1688.com/links/D07F549B" target="_blank" rel="noopener noreferrer">购买密钥<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg></a>
         </div>
       </div>
     </header>
@@ -29,7 +30,7 @@
       <div class="studio-controls">
         <section class="panel token-panel" aria-labelledby="tokenTitle">
           <div class="field-heading">
-            <h2 id="tokenTitle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 12a5 5 0 1 0-2-2L3 19v3h4l1-3h3l1-3 3-3 M17 7h.1"/></svg>连接密钥</h2>
+            <h2 id="tokenTitle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 10a6 6 0 1 1 4 4l-2 2H9v3H6v2H3v-4z"/><circle cx="16.5" cy="7.5" r="1"/></svg>连接密钥</h2>
             <div id="mergePanel">
               <button id="toggleMergeBtn" class="text-action" type="button" aria-expanded="false" aria-controls="mergeFields">融合额度<span id="mergeToggleHint" aria-hidden="true"></span></button>
             </div>
@@ -47,10 +48,10 @@
         <section class="panel composer-panel" aria-labelledby="composerTitle">
           <div class="form-section prompt-section">
             <div class="field-heading">
-              <h2 id="composerTitle"><label for="promptInput"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l5-1L21 7l-4-4L5 15zM14 6l4 4 M14 20h7"/></svg>画面描述</label></h2>
-              <button id="promptConvertBtn" class="text-action" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4l2.3 6.7L19 13l-6.7 2.3L10 22l-2.3-6.7L1 13l6.7-2.3zM19 1v6M16 4h6"/></svg>中文转提示词</button>
+              <h2 id="composerTitle"><label for="promptInput"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 21 3-12 8-3 4 4-3 8zM3 21l7-7m3-9 3-3 6 6-3 3z"/><circle cx="11.5" cy="12.5" r="2"/></svg>画面描述</label></h2>
+              <button id="promptConvertBtn" class="text-action" type="button"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6h12M8 3v3m4 0q-1 7-9 11M5 9q1.5 3.5 6 6m1 6 5-12 5 12m-8-4h6"/></svg>中文转提示词</button>
             </div>
-            <textarea id="promptInput" rows="12">1girl, solo, long silver hair drifting in the rain, luminous blue eyes, standing beneath a transparent umbrella on a quiet neon-lit street at night, wet pavement, colorful reflections, distant storefront glow, soft drifting mist, gentle wind, cinematic composition, moody atmosphere, deep blue and warm amber lighting, delicate rim light, volumetric rain, shallow depth of field, soft bokeh, subtle film grain, highly detailed background, delicate facial features, masterpiece, best quality</textarea>
+            <textarea id="promptInput" rows="3" placeholder="描述你想生成的画面">1girl, solo, long silver hair drifting in the rain, luminous blue eyes, standing beneath a transparent umbrella on a quiet neon-lit street at night, wet pavement, colorful reflections, distant storefront glow, soft drifting mist, gentle wind, cinematic composition, moody atmosphere, deep blue and warm amber lighting, delicate rim light, volumetric rain, shallow depth of field, soft bokeh, subtle film grain, highly detailed background, delicate facial features, masterpiece, best quality</textarea>
           </div>
 
           <div class="form-section">
@@ -70,6 +71,10 @@
                   <option>横图</option>
                   <option>方图</option>
                 </select>
+              </label>
+              <label class="style-preset">
+                <span>画面风格</span>
+                <select id="artistPresetInput"></select>
               </label>
               <div class="parameter-field">
                 <div class="parameter-label">
@@ -121,30 +126,15 @@
                 </div>
               </div>
             </details>
-          </div>
-
-          <div class="form-section">
-            <label class="style-preset">
-              <span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 8l10-5 10 5-10 5zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>画面风格</span>
-              <select id="artistPresetInput">
-                <option value="fresh">韩漫小清新风</option>
-                <option value="comicDoujin">漫画同人风</option>
-                <option value="2.5d">2.5D 唯美风</option>
-                <option value="lolita25d">2.5D 唯美风（萝）</option>
-                <option value="doujin">本子里番风</option>
-                <option value="galgame">GalGame 风</option>
-                <option value="custom">自定义</option>
-              </select>
-            </label>
             <details class="advanced-prompts">
               <summary>画师串与负面提示词</summary>
               <label>
                 <span>画师串</span>
-                <textarea id="artistInput" rows="7"></textarea>
+                <textarea id="artistInput" rows="3"></textarea>
               </label>
               <label>
                 <span>负面提示词</span>
-                <textarea id="negativeInput" rows="7"></textarea>
+                <textarea id="negativeInput" rows="3"></textarea>
               </label>
             </details>
           </div>
@@ -162,10 +152,11 @@
 
       <section class="panel result-panel" aria-labelledby="resultTitle">
         <div class="field-heading">
-          <h2 id="resultTitle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14q2 0 2 2v12q0 2-2 2H5q-2 0-2-2V6q0-2 2-2zM3 17l5-5 4 4 4-4 5 5M16 8h.1"/></svg>生成预览<span id="jobText"></span></h2>
+          <h2 id="resultTitle"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m0 8v5h5m8 0h5v-5m0-8V3h-5"/><circle cx="12" cy="12" r="4"/></svg>生成预览<span id="jobText"></span></h2>
           <button id="copySnippetTopBtn" class="secondary"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7l-5 5 5 5M17 7l5 5-5 5M14 4l-4 16"/></svg>复制嵌入代码</button>
         </div>
         <div id="imageFrame" class="image-frame"></div>
+        <output id="frameSize" for="sizeInput" aria-label="画幅尺寸"></output>
       </section>
     </main>
 
@@ -182,7 +173,6 @@
       <div class="prompt-convert-dialog">
         <div class="prompt-convert-head">
           <div>
-            <span class="eyebrow">Prompt helper</span>
             <h2 id="promptConvertTitle">中文转 NAI 提示词</h2>
           </div>
           <button id="closePromptConvertBtn" class="prompt-convert-close" type="button" aria-label="关闭">×</button>

@@ -34,7 +34,7 @@ const state = {
 };
 
 const jobPageSize = 10;
-const userRenderLimit = 300;
+const userRenderLimit = 500;
 const accountQuotaTimeoutMs = 15_000;
 const adminAutoRefreshIntervalMs = 5 * 60 * 1000;
 
@@ -134,7 +134,7 @@ const ids = [
   'previewTitle',
   'previewInfo',
   'galleryPrev', 'galleryNext', 'previewCount', 'previewSummary',
-  'previewZoom', 'previewToggle', 'previewDetails', 'galleryViewport',
+  'previewZoom', 'previewToggle', 'previewDetails', 'galleryViewport', 'galleryStrip',
   'toast'
 ];
 const el = Object.fromEntries(ids.map((id) => [id, document.querySelector(`#${id}`)]));
@@ -373,6 +373,8 @@ async function refreshUsers(withToast = false) {
 }
 
 async function createUsers() {
+  if (!el.userCount.reportValidity() || !el.userCredits.reportValidity()) return;
+  el.createUsersBtn.disabled = true;
   try {
     const data = await api('/api/admin/users', {
       method: 'POST',
@@ -390,6 +392,8 @@ async function createUsers() {
     await refreshAdmin();
   } catch (error) {
     showToast(normalizeErrorMessage(error), true);
+  } finally {
+    el.createUsersBtn.disabled = false;
   }
 }
 
@@ -1387,23 +1391,15 @@ function imageSize(image) {
 }
 
 function renderImage(image, ratio) {
-  const prompt = escapeHtml(image.prompt || image.id);
   const date = escapeHtml(formatDate(image.createdAt));
   return `<button class="image-card image-preview-trigger" type="button" data-image-id="${escapeHtml(image.id)}">
     <span class="gallery-thumb" style="aspect-ratio:${ratio}">
       <img src="${escapeHtml(image.imageUrl)}" alt="缓存图片预览" loading="lazy" decoding="async" />
     </span>
     <span class="image-card-body">
-      <span class="image-meta-line">
-        <b>${escapeHtml(imageModelVersion(image.model) || image.model)}</b>
-        <span>${escapeHtml(imageSize(image))}</span>
-        <span>${imageSteps(image)} 步</span>
-      </span>
-      <strong title="${prompt}">${prompt}</strong>
-      <span class="image-meta-line">
-        <span title="${escapeHtml(image.token)}">${escapeHtml(image.token)}</span>
-        <time title="${date}">${date.replace(/^\d{4}\//, '').replace(/:\d{2}$/, '')}</time>
-      </span>
+      <b>${escapeHtml(imageModelVersion(image.model) || image.model)}</b>
+      <span>${escapeHtml(imageSize(image))}</span>
+      <time title="${date}">${date.replace(/^\d{4}\//, '').replace(/:\d{2}$/, '')}</time>
     </span>
   </button>`;
 }
@@ -1448,6 +1444,10 @@ function bindGalleryPreview() {
   el.closeImagePreviewBtn.addEventListener('click', () => imagePreview.close());
   el.galleryPrev.addEventListener('click', () => showCacheImage(state.previewIndex - 1));
   el.galleryNext.addEventListener('click', () => showCacheImage(state.previewIndex + 1));
+  el.galleryStrip.addEventListener('click', event => {
+    const thumb = event.target.closest('button');
+    if (thumb) showCacheImage(Number(thumb.dataset.index));
+  });
   el.previewToggle.addEventListener('click', () => showImageDetails(el.previewDetails.hidden));
   el.previewZoom.addEventListener('click', () => zoomCacheImage(!galleryViewport.classList.contains('zoomed')));
   imagePreview.addEventListener('keydown', event => {
@@ -1463,6 +1463,8 @@ function bindGalleryPreview() {
     zoomCacheImage(false);
     showImageDetails(false);
     previewImage.removeAttribute('src');
+    el.galleryStrip.replaceChildren();
+    el.previewTitle.textContent = '';
     state.previewImages = null;
   });
 
@@ -1520,8 +1522,10 @@ function handleImagePreview(event) {
   const index = state.images.findIndex(item => String(item.id) === trigger.dataset.imageId);
   if (index < 0) return;
   state.previewImages = state.images;
-  showCacheImage(index);
+  el.galleryStrip.innerHTML = state.previewImages.map((image, i) =>
+    `<button type="button" data-index="${i}" aria-label="第 ${i + 1} 张"><img src="${escapeHtml(image.imageUrl)}" alt="" loading="lazy" /></button>`).join('');
   el.imagePreview.showModal();
+  showCacheImage(index);
 }
 
 function showCacheImage(index) {
@@ -1531,8 +1535,12 @@ function showCacheImage(index) {
   zoomCacheImage(false);
   el.previewSummary.textContent = [imageModelVersion(image.model), imageSize(image)].filter(Boolean).join(' · ');
   el.previewImage.src = image.imageUrl;
-  el.previewTitle.textContent = image.prompt || image.id;
+  el.previewTitle.textContent = image.prompt || '—';
   el.previewCount.textContent = `${index + 1} / ${state.previewImages.length}`;
+  el.galleryStrip.querySelector('[aria-current]')?.removeAttribute('aria-current');
+  const current = el.galleryStrip.children[index];
+  current.setAttribute('aria-current', 'true');
+  current.scrollIntoView({ block: 'nearest', inline: 'center' });
   el.galleryPrev.disabled = index === 0;
   el.galleryNext.disabled = index === state.previewImages.length - 1;
   const fields = [

@@ -4,19 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="Nai2API 服务管理后台" />
-    <meta name="theme-color" content="#f5f6fb" />
+    <meta name="theme-color" content="#f6f5f0" />
     <title>Nai2API · 管理后台</title>
-    <link rel="icon" href="/mark.svg" />
-    <link rel="preload" href="/fonts/manrope.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="preload" href="/fonts/console.woff2?v=3" as="font" type="font/woff2" crossorigin />
+    <link rel="icon" href="/mark.svg?v=2" />
+    <link rel="preload" href="/fonts/display.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/text.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/console.woff2?v=2" as="font" type="font/woff2" crossorigin />
     <link rel="modulepreload" href="/select-ui.js" />
-    <link rel="stylesheet" href="/styles.css?v=20261222-3" />
+    <link rel="stylesheet" href="/styles.css?v=20261226" />
   </head>
   <body>
     <main class="admin-shell">
       <section id="loginPanel" class="panel login-panel">
         <div class="login-intro">
-          <a class="brand" href="/"><img src="/mark.svg" width="35" height="35" alt=""/>Nai2API</a>
+          <a class="brand" href="/"><img src="/mark.svg?v=2" width="35" height="35" alt=""/>Nai2API</a>
           <h1>管理控制台</h1>
           <p>输入管理员令牌，查看服务状态和管理账号。</p>
         </div>
@@ -31,7 +32,7 @@
 
       <section id="dashboard" class="hidden">
         <header class="admin-header">
-          <a class="brand" href="/"><img src="/mark.svg" width="35" height="35" alt=""/>Nai2API</a>
+          <a class="brand" href="/"><img src="/mark.svg?v=2" width="35" height="35" alt=""/>Nai2API</a>
           <nav class="admin-nav" aria-label="管理导航">
             <button type="button" data-view="overview" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>运行总览</button>
             <button type="button" data-view="accounts"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 20v-1a6 6 0 0 1 12 0v1M13 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M17 4a4 4 0 0 1 0 7M18 14q4 1 4 6"/></svg>账号</button>
@@ -199,12 +200,12 @@
             </div>
             <div class="grid-three">
               <label>
-                <span>数量</span>
-                <input id="userCount" type="number" min="1" max="200" value="5" />
+                <span>数量（最多 500 个）</span>
+                <input id="userCount" type="number" min="1" max="500" value="1" required />
               </label>
               <label>
-                <span>额度</span>
-                <input id="userCredits" type="number" min="1" value="20" />
+                <span>每个密钥的额度</span>
+                <input id="userCredits" type="number" min="1" max="100000" value="1100" required />
               </label>
               <label>
                 <span>备注</span>
@@ -368,15 +369,14 @@
       <div class="gallery-canvas">
         <button id="galleryPrev" type="button" aria-label="上一张">
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>
-          <span>上一张</span>
         </button>
         <div id="galleryViewport">
           <img id="previewImage" alt="缓存图片预览" draggable="false"/>
         </div>
         <button id="galleryNext" type="button" aria-label="下一张">
-          <span>下一张</span>
           <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg>
         </button>
+        <nav id="galleryStrip" class="gallery-strip" aria-label="切换图片"></nav>
       </div>
       <section class="gallery-details" id="previewDetails" hidden>
         <h2>图片详情</h2>
@@ -387,6 +387,6 @@
     </dialog>
 
     <div id="toast" class="toast" role="status"></div>
-    <script src="/admin.js?v=20261222-3" type="module"></script>
+    <script src="/admin.js?v=20261226" type="module"></script>
   </body>
 </html>

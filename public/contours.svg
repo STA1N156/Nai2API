@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" fill="none" stroke-width=".85">
+  <defs>
+    <path id="a" d="M-20 42C92 60 126 209 252 183S431 73 545 112 648 218 747 212"/>
+    <g id="a4">
+      <use href="#a"/>
+      <use href="#a" transform="translate(0 6) skewY(.5)"/>
+      <use href="#a" transform="translate(0 12) skewY(1)"/>
+      <use href="#a" transform="translate(0 18) skewY(1.5)"/>
+    </g>
+    <g id="a16">
+      <use href="#a4"/>
+      <use href="#a4" transform="translate(0 24) skewY(2)"/>
+      <use href="#a4" transform="translate(0 48) skewY(4)"/>
+      <use href="#a4" transform="translate(0 72) skewY(6)"/>
+    </g>
+    <path id="b" d="M-20 332C126 320 137 193 287 215S472 298 587 167 694 61 740 46"/>
+    <g id="b4">
+      <use href="#b"/>
+      <use href="#b" transform="translate(0 12) skewY(-.5)"/>
+      <use href="#b" transform="translate(0 24) skewY(-1)"/>
+      <use href="#b" transform="translate(0 36) skewY(-1.5)"/>
+    </g>
+    <g id="b16">
+      <use href="#b4"/>
+      <use href="#b4" transform="translate(0 48) skewY(-2)"/>
+      <use href="#b4" transform="translate(0 96) skewY(-4)"/>
+      <use href="#b4" transform="translate(0 144) skewY(-6)"/>
+    </g>
+  </defs>
+  <g stroke="#d9c4ac" opacity=".22">
+    <use href="#a16"/>
+    <use href="#a16" transform="translate(0 96) skewY(8)"/>
+    <use href="#a16" transform="translate(0 192) skewY(16)"/>
+    <use href="#a4" transform="translate(0 288) skewY(24)"/>
+  </g>
+  <g stroke="#ea9c6b" opacity=".44">
+    <use href="#b16"/>
+    <use href="#b16" transform="translate(0 192) skewY(-8)"/>
+    <use href="#b16" transform="translate(0 384) skewY(-16)"/>
+    <use href="#b4" transform="translate(0 576) skewY(-24)"/>
+  </g>
+</svg>
